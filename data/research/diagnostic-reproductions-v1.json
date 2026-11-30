@@ -9,6 +9,17 @@
       "source_paths": ["machine-learning/immich_ml/models/clip/textual.py"],
       "verifier": "immich-encoding-component-v1",
       "scope": "Six extracted config-loading/path methods, three authored JSON fixtures, two locales, original and locally authored UTF-8 repair. No full service, original user fixture, upstream fix or model inference."
+    },
+    "immich-app/immich#31143": {
+      "base_commit": "fa8a191aaa7703f1f1c8d286f7fd6ec3480aebdf",
+      "script": "data/research/probes/immich_rknn_controls.py",
+      "script_sha256": "366cf04e251ca999abea1591b63913eee72370c82a5167d16c2f8bdeaeccd2b8",
+      "source_paths": [
+        "machine-learning/immich_ml/sessions/rknn/rknnpool.py",
+        "machine-learning/immich_ml/sessions/rknn/__init__.py"
+      ],
+      "verifier": "immich-rknn-pairing-component-v1",
+      "scope": "Extracted pool put/get and caller run, deterministic thread schedules, synthetic tagged backend and identity array conversion. Locally authored request-owned-future repair; no NPU, tensors, core-counter-race validation or full service."
     }
   }
 }

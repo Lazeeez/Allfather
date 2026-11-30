@@ -172,7 +172,7 @@ def test_registry_pins_scripts_and_rejects_case_or_commit_changes(tmp_path):
     manifest = json.loads((pilot.ROOT / "data/research/diagnostic-natural-v1.json").read_bytes())
     cases = {c["id"]: c for c in manifest["cases"]}
     path = pilot.ROOT / "data/research/diagnostic-reproductions-v1.json"
-    assert len(pilot.load_registry(path, cases)) == 1
+    assert len(pilot.load_registry(path, cases)) == 2
     raw = json.loads(path.read_bytes())
     local = tmp_path / "registry.json"
     entry = raw["cases"]["immich-app/immich#31075"]
@@ -219,7 +219,7 @@ def test_plan_resume_and_summary_keep_unimplemented_cases(tmp_path, monkeypatch)
     assert len(seen) == 6
     summary = json.loads((out / "summary.json").read_bytes())
     assert summary["cases"] == 6
-    assert summary["case_statuses"] == {"not_implemented": 5, "component_reproduced": 1}
+    assert summary["case_statuses"] == {"not_implemented": 4, "component_reproduced": 2}
     assert summary["full_application_reproduced"] == 0
     assert not summary["training_eligible"]
     before = (out / "reproductions.jsonl").read_bytes()

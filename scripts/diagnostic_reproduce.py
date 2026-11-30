@@ -15,12 +15,18 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
 from allfather.diagnosis import docker_runner  # noqa: E402
+from allfather.diagnosis.pairing import POOL_PATH, SESSION_PATH, verify_pairing  # noqa: E402
 from allfather.diagnosis.reproduction import verify_encoding  # noqa: E402
 from allfather.diagnosis.snapshot import Snapshot, SnapshotError, safe_path  # noqa: E402
 from allfather.eval.execution import bind_run, digest, make_plan, source_hashes  # noqa: E402
 from scripts.diagnostic_repositories import validate, write_json  # noqa: E402
 
 SCOPE = "Exploratory component reproduction with authored fixtures/repairs; not full-application reproduction or training labels."
+ENCODING_PATH = "machine-learning/immich_ml/models/clip/textual.py"
+SOURCE_PATHS = {
+    "immich-encoding-component-v1": {ENCODING_PATH},
+    "immich-rknn-pairing-component-v1": {POOL_PATH, SESSION_PATH},
+}
 
 
 def load_registry(path: Path, cases: dict) -> dict:
@@ -42,7 +48,7 @@ def load_registry(path: Path, cases: dict) -> dict:
             raise ValueError("invalid reproduction declaration")
         if entry["base_commit"] != cases[case_id]["base_commit"]:
             raise ValueError("reproduction commit differs from public case")
-        if entry["verifier"] != "immich-encoding-component-v1":
+        if entry["verifier"] not in SOURCE_PATHS:
             raise ValueError("unknown reproduction verifier")
         safe_path(entry["script"])
         script = ROOT / entry["script"]
@@ -52,8 +58,9 @@ def load_registry(path: Path, cases: dict) -> dict:
             raise ValueError("reproduction script must be in this repository")
         if digest(script.read_bytes()) != entry["script_sha256"]:
             raise ValueError("reproduction script changed; update the registry and use a new run")
-        if len(entry["source_paths"]) != 1:
-            raise ValueError("encoding reproduction requires one explicit source file")
+        expected = SOURCE_PATHS[entry["verifier"]]
+        if set(entry["source_paths"]) != expected or len(entry["source_paths"]) != len(expected):
+            raise ValueError("reproduction requires its exact declared source file set")
         for source in entry["source_paths"]:
             safe_path(source)
     return entries
@@ -82,9 +89,15 @@ def collect(case: dict, entry: dict | None, cache: Path, image: dict) -> dict:
             row["status"] = "execution_failed"
         else:
             try:
-                row["verification"] = verify_encoding(
-                    execution["observation"], execution["snapshot"]["files"][0]["sha256"]
-                )
+                hashes = {f["path"]: f["sha256"] for f in execution["snapshot"]["files"]}
+                if entry["verifier"] == "immich-encoding-component-v1":
+                    row["verification"] = verify_encoding(
+                        execution["observation"], hashes[ENCODING_PATH]
+                    )
+                elif entry["verifier"] == "immich-rknn-pairing-component-v1":
+                    row["verification"] = verify_pairing(execution["observation"], hashes)
+                else:
+                    raise ValueError("unknown reproduction verifier")
                 row["status"] = row["verification"]["status"]
             except (KeyError, TypeError, ValueError, LookupError) as error:
                 row.update(status="invalid_evidence", detail=str(error))

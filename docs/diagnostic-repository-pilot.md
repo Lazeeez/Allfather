@@ -103,8 +103,9 @@ resume/input binding. CI does not require Docker.
 Every summary sets `training_eligible` to false. Before generating research training labels:
 
 The separate [component reproduction runner](diagnostic-reproduction.md) now validates the
-Immich encoding issue with 36 contrasting controls. That is one component-level reproduction;
-the remaining five cases and full-application validation are still outstanding.
+Immich encoding issue with 36 controls and request/result pairing with 16 forced-schedule
+scenarios. These are two component reproductions from one project; four cases and
+full-application validation are still outstanding.
 
 1. Independently review report provenance and construct reproducible failures with negative
    and repaired controls, including required dependencies and fixtures. Count setup failures.

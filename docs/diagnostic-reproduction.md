@@ -1,7 +1,7 @@
 # Controlled component reproduction
 
-The third research slice reproduces the Immich config-decoding failure in extracted source
-methods, with contrasting inputs, environments and a locally authored candidate repair.
+This research slice reproduces Immich's config-decoding and RKNN request/result-pairing
+failures in extracted source methods, with contrasting controls and locally authored repairs.
 It runs on local CPU in the existing bounded Docker runner. No models, packages or images
 are downloaded, and no paid service or PACE job is invoked.
 
@@ -23,10 +23,10 @@ a new output directory, as does retrying a recorded failure.
 The public six-case manifest remains unchanged. Private reproduction declarations live in
 `data/research/diagnostic-reproductions-v1.json`, with a separate script hash and pinned commit.
 They are validation controls, not candidate actions supplied to the learned policy. All six
-cases remain in the results: one implemented reproduction and five `not_implemented` rows.
+cases remain in the results: two implemented reproductions and four `not_implemented` rows.
 The command exits successfully when implemented cases pass; this is not six-case coverage.
 
-## What actually executes
+## Encoding: what actually executes
 
 For `immich-app/immich#31075`, the runner materializes only
 `machine-learning/immich_ml/models/clip/textual.py` at commit
@@ -82,14 +82,8 @@ suppression of all errors, missing controls or unchanged repair cannot establish
 This checks the harness's recorded evidence; it is not independent tracing of every operation
 or a defense against a deliberately dishonest probe.
 
-The local 2026-12-01 run in `runs/diagnostic-component-v1` matched all 36 checks in about
-1.8 seconds including materialization/execution/cleanup. Its coverage is:
-
-| Status | Cases |
-|---|---:|
-| Component reproduced with controls | 1 |
-| Reproduction not implemented | 5 |
-| Full application reproduced | 0 |
+The encoding component matched all 36 checks in the local 2026-12-01 runs. The initial
+single-component artifact is `runs/diagnostic-component-v1`; the combined run is described below.
 
 The encoding intervention removes this component's controlled decoding failure and preserves
 the malformed-JSON error. This supports the reported mechanism within the tested boundary.
@@ -102,3 +96,60 @@ set remain outstanding. Neither this manually authored repair nor its private co
 should enter the policy's initial state. The next experiment should test whether public
 diagnostic actions distinguish encoding failures from other config-loading failures before
 training a selector.
+
+## RKNN request/result pairing
+
+For `immich-app/immich#31143`, the runner pins commit
+`fa8a191aaa7703f1f1c8d286f7fd6ec3480aebdf` and materializes both
+`machine-learning/immich_ml/sessions/rknn/rknnpool.py` and its sibling `__init__.py`.
+The harness extracts `RknnPoolExecutor.put`, `RknnPoolExecutor.get` and `RknnSession.run`.
+It does not run module initialization, hardware detection, model loading or destructors.
+Type annotations are postponed to avoid importing numpy; `ascontiguousarray` is explicitly
+an identity shim. A real thread pool with up to two workers returns tagged synthetic results
+or a tagged `ValueError`; a separate caller pool executes the extracted session method.
+
+A condition-variable scheduler gates operations at the caller/pool boundary. It forces these
+complete operation orders, where `A` and `B` are distinct requests:
+
+| Schedule | Operation order | Original ownership | Candidate repair ownership |
+|---|---|---|---|
+| Serial | A.put, A.get, B.put, B.get | Preserved | Preserved |
+| FIFO | A.put, B.put, A.get, B.get | Preserved | Preserved |
+| Reversed | A.put, B.put, B.get, A.get | Swapped | Preserved |
+| Mirrored | B.put, A.put, A.get, B.get | Swapped | Preserved |
+
+Each schedule runs with a successful backend and with request A's backend raising a tagged
+exception, for both original and repaired code: **16 scenarios**, each checking both callers.
+The verifier requires the actual operation trace, complete outcomes, two submissions and no
+unconsumed queue entries. A generic crash, lost output, swallowed exception or different
+schedule does not establish reproduction. In the adversarial original-code cases, B receives
+A's exception while A receives B's successful output; the repaired code returns each to its owner.
+
+The candidate repair is an in-memory AST intervention: `put` returns its submitted future
+instead of placing it in the shared result queue, and `run` waits on that specific future.
+The same scheduling gates apply to the repaired future's `result()` call. Source preconditions
+guard both edits, and source/AST hashes record their scope. This is an executable control,
+not an upstream patch, production API migration or reviewed replacement implementation.
+
+The forced schedules demonstrate the possibility of misassociation. They do not estimate its
+frequency under a real workload. No RKNN runtime, NPU core, actual tensor or inference model is
+used; NPU concurrency safety, throughput and the separately reported `self.num` counter race
+are untested. Submissions are deliberately ordered here. The repair's hardware scheduling,
+types and public API compatibility require separate work before any production use.
+
+## Combined local result
+
+The 2026-12-01 run in `runs/diagnostic-component-v2` passed all 36 encoding checks and all
+16 pairing scenarios in about 2.7 seconds of total collection time. Counts remain separate:
+these control cells are not independent natural bugs or statistical samples.
+
+| Status | Cases |
+|---|---:|
+| Component reproduced with controls | 2 |
+| Reproduction not implemented | 4 |
+| Full application reproduced | 0 |
+
+Both implemented cases belong to Immich. This is still one project's exploratory evidence,
+with no cross-project generalization result. `training_eligible` remains false for all results.
+The expanded private registry and source recipe invalidate older run directories for resume;
+use a fresh directory for this version.
