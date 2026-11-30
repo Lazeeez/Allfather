@@ -3,7 +3,8 @@
 This branch explores whether executed alternative actions on failures with similar symptoms
 can train a compact local diagnostic policy. Training and teacher generation belong on PACE;
 default inference belongs in the browser. Modal remains optional, with no paid service required
-by this prototype. No live endpoint, deployed model, or production search behavior is changed.
+by this prototype. The browser now includes a local investigation notebook; the diagnostic
+policy remains experimental. No live endpoint or deployed model is changed.
 
 ## First runnable slice
 
@@ -70,6 +71,8 @@ The smoke weights are not shipped as a product model.
 The [natural-issue collection](diagnostic-repository-pilot.md) and
 [controlled component reproduction](diagnostic-reproduction.md) now provide exploratory
 repository evidence. They remain separate from the toy trainer and do not export policy labels.
+The [workflow guide](diagnostic-workflow.md) covers the browser notebook, public source contexts,
+sequential loop and offline teacher handoff.
 
 ## PACE
 

@@ -100,22 +100,28 @@ class Snapshot:
             raise SnapshotError("file exceeds snapshot limit")
         return self.git(["cat-file", "blob", entry["oid"]], self.max_file_bytes)
 
-    def excerpt(self, path: str, *, max_lines: int = 100, max_chars: int = 8000) -> dict:
-        if max_lines < 1 or max_chars < 1:
+    def excerpt(
+        self, path: str, *, start_line: int = 1, max_lines: int = 100, max_chars: int = 8000
+    ) -> dict:
+        if start_line < 1 or max_lines < 1 or max_chars < 1:
             raise SnapshotError("excerpt limits must be positive")
         raw = self.read(path)
         if b"\0" in raw:
             raise SnapshotError("binary content is not a source observation")
         text = raw.decode("utf-8", errors="replace")
         lines = text.splitlines(keepends=True)
-        visible = "".join(lines[:max_lines])[:max_chars]
+        if start_line > max(1, len(lines)):
+            raise SnapshotError("requested line is outside the source file")
+        visible = "".join(lines[start_line - 1 : start_line - 1 + max_lines])[:max_chars]
         return {
             "path": path,
             "blob": self.entries[path]["oid"],
             "sha256": hashlib.sha256(raw).hexdigest(),
             "bytes": len(raw),
             "text": visible,
-            "truncated": len(visible) < len(text),
+            "start_line": start_line,
+            "end_line": start_line + max(0, len(visible.splitlines()) - 1),
+            "truncated": start_line > 1 or len(visible) < len(text),
         }
 
     def materialize(
