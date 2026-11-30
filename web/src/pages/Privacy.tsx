@@ -39,6 +39,7 @@ export function Privacy() {
       </section>
       <section class="block">
         <h2>In your browser</h2>
+        <p>Investigation notes stay in this tab unless you choose “Remember this investigation on this device,” which saves the issue, candidate locations, checks and outcomes in local browser storage. Export downloads a JSON file; import reads it locally. These notes are not sent to the search worker, GPU reranker or analytics. Clear an investigation to remove its saved copy, or clear this site's browser data.</p>
         <p>
           Your browser keeps the repositories you load and the embeddings computed for them (up to 12 repositories, so the next visit skips the download), the site's files and its 16 MB embedding model, so they load faster, the language model if it was downloaded, your recent repositories, the light or dark theme, the GPU reranker switch, which example the home page showed last, and your Beat Allfather score. They stay on your device; clearing this site's data in your browser removes them.
         </p>

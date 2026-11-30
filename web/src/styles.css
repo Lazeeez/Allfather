@@ -884,6 +884,17 @@ details > summary { cursor: pointer; color: var(--accent); font-size: 13.5px; fo
 
 ::selection { background: var(--gold-bg); color: var(--ink); }
 
+.investigation { border: 1px solid var(--line); border-radius: 12px; padding: 1rem; margin: 1rem 0; overflow-wrap: anywhere; }
+.investigation-head, .investigation-actions { display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
+.investigation-head .small { margin-left: auto; }
+.investigation-field { display: grid; gap: .35rem; margin: .8rem 0; font-size: .9rem; }
+.investigation textarea { width: 100%; box-sizing: border-box; min-height: 5rem; resize: vertical; padding: .65rem; color: var(--ink); background: var(--card); border: 1px solid var(--line); border-radius: 6px; font: inherit; }
+.investigation-candidates { padding-left: 1.4rem; }
+.investigation-candidates li { padding: .8rem 0; border-bottom: 1px solid var(--line); }
+.investigation-candidates li > .link-btn { margin-left: 1rem; }
+.investigation select { color: var(--ink); background: var(--card); max-width: 100%; padding: .35rem; }
+.investigation-remember { display: block; margin: 1rem 0; }
+
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
   .hero-text { animation: settle .55s cubic-bezier(.2, .7, .2, 1) both; }

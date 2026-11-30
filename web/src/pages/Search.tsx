@@ -3,6 +3,8 @@ import { Emblem, Seer } from "../components/Emblem.tsx";
 import { Bookmarklet } from "../components/Bookmarklet.tsx";
 import { PageHero } from "../components/PageHero.tsx";
 import { RecentChange } from "../components/RecentChange.tsx";
+import { Investigation, type InvestigationHandle } from "../components/Investigation.tsx";
+import { investigationKey, sourceReference } from "../lib/investigation.ts";
 import { LoadSteps, RuneProgress } from "../components/RuneProgress.tsx";
 import { Seg } from "../components/Seg.tsx";
 import { githubApi, githubUrl, issueNumber, parseRepo } from "../engine/github.ts";
@@ -133,8 +135,8 @@ function Vote({ hit, rank, info, rating }: { hit: WireHit; rank: number; info: R
   );
 }
 
-function HitRow({ hit, rank, info, terms, open, onToggle, rating }: {
-  hit: WireHit; rank: number; info: RepoInfo; terms: readonly string[]; open: boolean; onToggle: () => void; rating: Rating | null;
+function HitRow({ hit, rank, info, terms, open, onToggle, rating, onSave }: {
+  hit: WireHit; rank: number; info: RepoInfo; terms: readonly string[]; open: boolean; onToggle: () => void; rating: Rating | null; onSave: () => void;
 }) {
   const termSet = useMemo(() => new Set(terms), [terms]);
   const matched = useMemo(() => matchedTerms(`${hit.qualname}\n${hit.text}\n${hit.path}`, terms), [hit, terms]);
@@ -166,11 +168,12 @@ function HitRow({ hit, rank, info, terms, open, onToggle, rating }: {
         {matched.slice(0, 5).map(([t, c]) => <span class="term" key={t}>{t}{c > 1 ? ` ×${c}` : ""}</span>)}
         <span class="hit-actions">
           <button class="link-btn" type="button" onClick={copy} title="Copy path:line (c)">{copied ? "Copied ✓" : "Copy path"}</button>
-          <a class="gh-link" href={githubUrl(info.repo, info.branch, hit)} target="_blank" rel="noopener" title="Open on GitHub (o)">Open on GitHub ↗</a>
+          <a class="gh-link" href={githubUrl(info.repo, sourceReference(info), hit)} target="_blank" rel="noopener" title="Open on GitHub (o)">Open on GitHub ↗</a>
+          <button class="link-btn" type="button" disabled={!info.sha || !!info.partial} onClick={onSave}>Add to investigation</button>
           {rating && rank <= 10 && <Vote hit={hit} rank={rank} info={info} rating={rating} />}
         </span>
       </div>
-      {open && <RecentChange repo={info.repo} reference={info.branch} path={hit.path} />}
+      {open && <RecentChange repo={info.repo} reference={sourceReference(info)} path={hit.path} />}
       {open && hit.why && hit.why.length > 0 && <WhyBars why={hit.why} rank={rank} />}
       {open && <CodeBlock hit={hit} terms={termSet} />}
     </li>
@@ -204,7 +207,7 @@ function FileRows({ hits, ranked, info }: { hits: WireHit[]; ranked?: WireFile[]
           </div>
           <div class="funcs">
             {f.funcs.slice(0, 4).map((h) => (
-              <a key={h.id} href={githubUrl(info.repo, info.branch, h)} target="_blank" rel="noopener">{h.qualname}</a>
+              <a key={h.id} href={githubUrl(info.repo, sourceReference(info), h)} target="_blank" rel="noopener">{h.qualname}</a>
             ))}
           </div>
         </li>
@@ -217,7 +220,7 @@ function FileRows({ hits, ranked, info }: { hits: WireHit[]; ranked?: WireFile[]
  * Results are keyboard-navigable: j/k or arrows move, Enter expands, o opens on GitHub, c
  * copies the path. Ten show at first; the ranker returns up to fifty.
  */
-function ResultList({ results, info, view, rating }: { results: Results; info: RepoInfo; view: "functions" | "files"; rating: Rating | null }) {
+function ResultList({ results, info, view, rating, onSave }: { results: Results; info: RepoInfo; view: "functions" | "files"; rating: Rating | null; onSave: (hit: WireHit, rank: number) => void }) {
   const [opened, setOpened] = useState<{ of: Results | null; ids: Set<string> }>({ of: null, ids: new Set() });
   const [more, setMore] = useState<{ of: Results | null; n: number }>({ of: null, n: 10 });
   const openIds = opened.of === results ? opened.ids : new Set(results.hits.slice(0, 1).map((h) => h.id));
@@ -259,7 +262,7 @@ function ResultList({ results, info, view, rating }: { results: Results; info: R
       )}
       <ol class="hits" aria-live="polite" ref={list} onKeyDown={onKey}>
         {results.hits.slice(0, shown).map((h, i) => (
-          <HitRow key={h.id} hit={h} rank={i + 1} info={info} terms={results.terms} open={openIds.has(h.id)} onToggle={() => toggle(h.id)} rating={rating} />
+          <HitRow key={h.id} hit={h} rank={i + 1} info={info} terms={results.terms} open={openIds.has(h.id)} onToggle={() => toggle(h.id)} rating={rating} onSave={() => onSave(h, i + 1)} />
         ))}
       </ol>
       {results.hits.length > shown && (
@@ -293,6 +296,7 @@ const Skeleton = () => (
  */
 export function Search({ active, request }: { active: boolean; request: URLSearchParams }) {
   const w = useSearchWorker();
+  const investigation = useRef<InvestigationHandle>(null);
   const queryBox = useRef<HTMLTextAreaElement>(null);
   const lastRequest = useRef<string | null>(null);
   const [repoInput, setRepoInput] = useState(request.get("repo") ?? "");
@@ -683,7 +687,8 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
             RepoMap && w.map ? <RepoMap files={w.map} hits={w.results?.hits.slice(0, 10).map((h) => h.path) ?? []} onPick={toResult} />
               : <p class="muted small">{info.partial ? "The map is drawn once the repository finishes loading." : "Drawing the map…"}</p>
           )}
-          {w.results ? <ResultList results={w.results} info={info} view={view} rating={rating} /> : query.trim() ? <Skeleton /> : null}
+          {!info.partial && info.sha && <Investigation key={investigationKey(info)} ref={investigation} info={info} />}
+          {w.results ? <ResultList results={w.results} info={info} view={view} rating={rating} onSave={(hit, rank) => investigation.current?.add(hit, rank, w.results!.stage, query)} /> : query.trim() ? <Skeleton /> : null}
           <p class="fineprint">
             How accurate is this? <a href={href("benchmarks")}>See the benchmarks</a>.
             {feedbackEnabled && " I count searches by repository, and 👍/👎 records the function you rated and its rank. If it came from a public GitHub issue, I keep that issue's link with your vote."}
