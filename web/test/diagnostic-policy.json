@@ -1,0 +1,12 @@
+{
+  "model": {
+    "schema": "diagnostic-linear-policy-v1",
+    "features": ["bias", "expected_gini_reduction", "outcome_fraction", "query_overlap", "estimated_seconds"],
+    "weights": [-0.1, 0.9, 0.2, 0.3, -0.4]
+  },
+  "cases": [
+    {"features": [1, 0, 0.3333333333333333, 0.25, 0.01], "expected": 0.037666666666666654},
+    {"features": [1, 0.3333333333333333, 0.6666666666666666, 0.5, 0.03], "expected": 0.4713333333333333},
+    {"features": [1, 0, 1, 0, 0.5], "expected": -0.1}
+  ]
+}
