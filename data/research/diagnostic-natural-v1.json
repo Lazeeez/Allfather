@@ -1,0 +1,69 @@
+{
+  "schema": "diagnostic-natural-cases-v1",
+  "scope": "Exploratory observations from previously inspected natural issues; not a confirmation set, reproduction benchmark or training labels.",
+  "seed": 37,
+  "selection": "SHA256(seed:lowercase repo), then SHA256(seed:row ID); keep all PR rows for selected underlying issues. No gold or saved outcomes used.",
+  "report_source": "Stored issue text; completeness and initial-report timestamp have not been independently verified.",
+  "cases": [
+    {
+      "id": "NousResearch/hermes-agent#80465",
+      "repo": "NousResearch/hermes-agent",
+      "issue": 80450,
+      "base_commit": "b7329647a9d7caea531032bd8a9026abbd807594",
+      "text": "delegate_task: pinned delegation.provider/model silently replaced at runtime by inherited parent fallback chain\n\n## Summary\n\nFound during the pinned-model fallback audit item on tracker #79686. Spawn-time preflight for a pinned `delegation.provider`/`delegation.model` already fails loudly (good). But the pin is NOT honored after spawn: the child unconditionally inherits the parent's fallback chain, so a mid-run failure on the pinned provider silently reroutes the child onto the parent's fallback models.\n\n## What already works (no gap at preflight)\n\n`tools/delegate_tool.py`:\n- `:3594-3604` \u2014 unresolvable pinned provider \u2192 `ValueError(\"Cannot resolve delegation provider '...'\")`\n- `:3607-3611` \u2014 resolved but no API key \u2192 `ValueError(...run 'hermes auth'...)`\n- `:2879-2882` \u2014 caller returns `tool_error(...)`; spawn refused loudly.\n\n## The gap (runtime substitution)\n\n- `tools/delegate_tool.py:1469` \u2014 `parent_fallback = getattr(parent_agent, \"_fallback_chain\", None)` is inherited **unconditionally**, even when `override_provider` is set.\n- `:1524` \u2014 passed to the child as `fallback_model=parent_fallback`.\n- At runtime, `agent/chat_completion_helpers.py` `try_activate_fallback` (~L1730, swap at ~L1924-1927) replaces the child's `model/provider/base_url` with parent-chain entries on auth/429/5xx.\n- The child runs `quiet_mode=True` (`:1527`) and the parent sees only the final summary \u2014 so results appear to come from the pinned model but didn't. No surfaced signal anywhere.\n\nThe asymmetry is right next door: `:1489-1495` already clears the parent's OpenRouter provider-preference filters when `ov",
+      "probes": []
+    },
+    {
+      "id": "NousResearch/hermes-agent#83636",
+      "repo": "NousResearch/hermes-agent",
+      "issue": 83588,
+      "base_commit": "9da6d455c9e1f2bf74bb9f47766ee9fc52e17bfb",
+      "text": "[Bug] Auxiliary title generation ignores 'use main model' setting: opencode-zen/go hardcodes default_aux_model=gemini-3-flash producing garbage titles\n\n## Summary\n\nHermes exposes an \"auto / use main model\" setting for auxiliary tasks in the UI, but `title_generation` is hard-switched by `_FAST_MODEL_TASKS` \u2014 **the user's \"use main model\" choice is never honored**. The opencode-zen / opencode-go provider plugins hardcode `default_aux_model = \"gemini-3-flash\"`, which IS callable on the free tier, but **the model quality is poor and it does not respect the `json_schema` response_format**, producing garbage session titles (observed output like `:Rack/{\"title...`).\n\n## Environment\n\n- Hermes Agent v0.20.0 (git install, desktop app)\n- Provider: opencode-zen (free account), main model: deepseek-v4-flash-free\n- Reproduced on both macOS and Windows\n\n## Observed behavior\n\n- New session titles randomly become garbage like `:Rack/{\"title...` instead of proper summaries\n- The auxiliary settings UI shows \"auto / use main model\", giving the impression the main model is used, but a higher layer force-switches the model\n- Switching main model or cleaning config does not help \u2014 root cause lives in the aux routing layer\n\n## Root cause chain\n\n1. **Settings illusion**: `agent/auxiliary_client.py` lists `title_generation` in `_FAST_MODEL_TASKS` (since v0.20.0); in `auto` mode it internally forces the fast model, and the UI's \"auto / use main model\" option does not override this layer\n2. **Hardcoded provider default**: `plugins/model-providers/opencode-zen/__init__.py` (and opencode-go) hardcodes `default_aux_model=\"gemini-3-flash\"`\n3. **Quality is",
+      "probes": []
+    },
+    {
+      "id": "immich-app/immich#31075",
+      "repo": "immich-app/immich",
+      "issue": 30914,
+      "base_commit": "762f93798dd012609aa5855e3dbbfc8e49089614",
+      "text": "ML: text encoder fails with UnicodeDecodeError when tokenizer config contains non-ASCII bytes (json.load without encoding)\n\n### I have searched the existing issues, both open and closed, to make sure this is not a duplicate report.\n\n- [x] Yes\n\n### The bug\n\n`immich_ml/models/clip/textual.py` reads the tokenizer/model config JSON without specifying an encoding:\n\nhttps://github.com/immich-app/immich/blob/main/machine-learning/immich_ml/models/clip/textual.py#L61\n```python\nmodel_cfg: dict[str, Any] = json.load(self.model_cfg_path.open())\ntokenizer_file: dict[str, Any] = json.load(self.tokenizer_file_path.open())\ntokenizer_cfg: dict[str, Any] = json.load(self.tokenizer_cfg_path.open())\n```\n\n`Path.open()` without `encoding=` uses `locale.getpreferredencoding(False)`. When the service process has no locale set, that resolves to ASCII, and any non-ASCII byte in the config raises `UnicodeDecodeError`.\n\n`ViT-SO400M-16-SigLIP2-384__webli` hits this: its `tokenizer_config.json` is 46386 bytes and contains 1485 non-ASCII bytes, the first at offset 24971 \u2014 exactly the offset in the traceback.\n\n**Why this is easy to miss:** only the *textual* encoder fails. Visual embedding keeps working, so `/ping` stays healthy and the container remains `Running` and `Ready`, while every smart-search request returns 500. In our deployment it went unnoticed for 28 hours.\n\nThis appears to be the same failure reported in discussion #27926 (April 2026, unanswered). Filing as an issue since the code is unchanged on `main` and the cause is now identified.\n\n### The OS that Immich Server is running on\n\nDebian 12 (containers on Kuberne",
+      "probes": []
+    },
+    {
+      "id": "immich-app/immich#31143",
+      "repo": "immich-app/immich",
+      "issue": 31142,
+      "base_commit": "fa8a191aaa7703f1f1c8d286f7fd6ec3480aebdf",
+      "text": "RKNN: a caller may receive another thread's result\n\n### I have searched the existing issues, both open and closed, to make sure this is not a duplicate report.\n\n- [x] Yes\n\n### The bug\n\nDescription:\nSummary\n- The current RKNN pool implementation in machine-learning/immich_ml/sessions/rknn/rknnpool.py uses a shared queue and separate put() and get() methods. When multiple threads call RknnSession.run concurrently, put()/get() pairs can interleave and a caller may receive another thread's result. This is a race condition and can cause incorrect inference results.\n- There is also a race condition on `self.num += 1` which may cause the jobs distributed unevenly on the three NPU cores.\n\n### The OS that Immich Server is running on\n\nUbuntu 24.04\n\n### Version of Immich Server\n\nv3.1.0\n\n### Version of Immich Mobile App\n\nv3.1.0\n\n### Platform with the issue\n\n- [x] Server\n- [ ] Web\n- [ ] Mobile\n\n### Device make and model\n\nOrange Pi 5B\n\n### Your docker-compose.yml content\n\n```YAML\nname: immich\n\nservices:\n  immich-server:\n    container_name: immich_server\n    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION:-release}\n    extends:\n      file: hwaccel.transcoding.yml\n      service: rkmpp  # set to one of [nvenc, quicksync, rkmpp, vaapi, vaapi-wsl] for accelerated transcoding\n    volumes:\n      - ${UPLOAD_LOCATION}:/usr/src/app/upload\n      - /etc/localtime:/etc/localtime:ro\n    env_file:\n      - .env\n    ports:\n      - 2283:2283\n    depends_on:\n      - redis\n      - database\n    restart: always\n    healthcheck:\n      disable: false\n\n  i",
+      "probes": []
+    },
+    {
+      "id": "infiniflow/ragflow#18132",
+      "repo": "infiniflow/ragflow",
+      "issue": 18107,
+      "base_commit": "75363af54b54feda3b28395d3d53e3cf3946c2db",
+      "text": "[Bug]: pyproject.toml editdistance==0.8.1 not suitable for python 3.13\n\n### Self Checks\n\n- [x] I have searched for existing issues [search for existing issues](https://github.com/infiniflow/ragflow/issues), including closed ones.\n- [x] I confirm that I am using English to submit this report ([Language Policy](https://github.com/infiniflow/ragflow/issues/5910)).\n- [x] Non-english title submitions will be closed directly ( \u975e\u82f1\u6587\u6807\u9898\u7684\u63d0\u4ea4\u5c06\u4f1a\u88ab\u76f4\u63a5\u5173\u95ed ) ([Language Policy](https://github.com/infiniflow/ragflow/issues/5910)).\n- [x] Please do not modify this template :) and fill in all the required fields.\n\n### RAGFlow workspace code commit ID\n\nnone\n\n### RAGFlow image version\n\nv0.26.4\n\n### Other environment information\n\n```Markdown\nWindows11 \npoetry\nAnaconda\n```\n\n### Actual behavior\n\nI want to run  and develop on my own computer, so I use the source code to deploy. the python version is 3.13, but when I use poetry to deploy the project, I met the issue: the file pyproject.toml restrict to use python==3.13, so I create python environment in conda. and then poetry use the python.exe. when use \"poetry install\" , it reports issue as below:\n\n<img width=\"1906\" height=\"788\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/d0225c26-d1db-439a-a081-e63cf757fe4c\" />\n\n<img width=\"1912\" height=\"850\" alt=\"Image\" src=\"https://github.com/user-attachments/assets/d8dfdd7a-9ce8-4ff6-ad7e-7563b404b05b\" />\n\nIt seems like python==3.13 is incompatible for editdistance==0.8.1\u3002Please help to check.\n\n### Expected behavior\n\n_No response_\n\n### Steps to reproduce\n\n```Markdown\nNot m",
+      "probes": []
+    },
+    {
+      "id": "infiniflow/ragflow#18649",
+      "repo": "infiniflow/ragflow",
+      "issue": 18621,
+      "base_commit": "4afa19e7e478ac534d976778082eae22def83a1d",
+      "text": "[Bug]: Manual parser routes legacy .doc files to python-docx as DOCX\n\n### Self Checks\n\n- [x] I have searched for existing issues [search for existing issues](https://github.com/infiniflow/ragflow/issues), including closed ones.\n- [x] I confirm that I am using English to submit this report ([Language Policy](https://github.com/infiniflow/ragflow/issues/5910)).\n- [x] Non-english title submitions will be closed directly ( \u975e\u82f1\u6587\u6807\u9898\u7684\u63d0\u4ea4\u5c06\u4f1a\u88ab\u76f4\u63a5\u5173\u95ed ) ([Language Policy](https://github.com/infiniflow/ragflow/issues/5910)).\n- [x] Please do not modify this template :) and fill in all the required fields.\n\n### RAGFlow workspace code commit ID\n\nv0.26.4 official Docker image\n\n### RAGFlow image version\n\ninfiniflow/ragflow:v0.26.4\n\n### Other environment information\n\n```Markdown\n- Host OS: Linux\n- Parser/chunking method: Manual\n- Input format: legacy Microsoft Word `.doc`\n- Python version used for the local reproduction: Python 3.12\n- Both reproduced files are OLE/CFB compound documents\n- File header: `d0cf11e0a1b11ae1`\n```\n\n### Actual behavior\n\n`rag/app/manual.py` uses the following suffix expression:\n\n```python\nelif re.search(r\"\\.docx?$\", filename, re.IGNORECASE):\n```\nBecause x is optional, this expression matches both .doc and .docx.\nBoth formats are then passed to Docx(), which calls\npython-docx.Document():\n```\nself.doc = Document(filename) if not binary else Document(BytesIO(binary))\n```\nHowever, legacy .doc files are OLE/CFB compound documents, while .docx\nfiles are Office Open XML ZIP packages. python-docx does not parse legacy\n.doc files.\n\n### Expected behavio",
+      "probes": [
+        {
+          "id": "reported-doc-suffix",
+          "script": "data/research/probes/ragflow_doc_suffix.py",
+          "source_paths": [
+            "rag/app/manual.py"
+          ],
+          "scope": "Execute the regex extracted from the report-named source file on .doc/.docx/.pdf names. Tests the reported dispatch condition, not full ingestion or a unique root cause.",
+          "script_sha256": "ec50e8674bcf163bef40398f33d421bfe5fa0dd4b9c819788fc0f3b78af8ddd9"
+        }
+      ]
+    }
+  ],
+  "source_sha256": "f8b6194fd8d378249b317efaab351bcbed04a9bcde1a11e2fc645c3f77fa1f0b",
+  "probe_registry_sha256": "be9a7c437ac9812331c613d91df8028ec55ce9e04cc3030f3f4c9187fdd7d93f"
+}

@@ -46,7 +46,9 @@ these synthetic estimates are not measured browser or real-repository latency.
 `--action-seconds` bounds each subprocess wait. Temporary-directory and process-start/cleanup
 overhead may exceed these values; this is not an OS-wide resource limit. Only the bundled
 trusted, non-spawning fixture program is executed. A subprocess is **not a security sandbox**.
-There is deliberately no arbitrary shell command or downloaded repository executor.
+This fixture runner does not accept arbitrary shell commands or downloaded repositories.
+The separate [natural-issue adapter](diagnostic-repository-pilot.md) now supports pinned source
+reads and explicitly declared Python probes in a bounded local Docker container.
 
 ## Training boundary and browser contract
 
@@ -81,11 +83,13 @@ stage after the action collection and natural-bug protocol are established.
 
 ## Next experiments
 
-1. Collect a small set of executable natural Python issues, with immutable pre-fix snapshots,
+1. Extend the six-case exploratory source/probe pilot into reproducible natural Python issues,
+   with immutable pre-fix snapshots,
    declared initial information and project-disjoint groups. Keep the existing 580 inspected
    issues exploratory. Seal a fresh confirmation set before evaluating a proposed method.
-2. Build an isolated local/PACE execution adapter with structured, bounded observations and
-   explicit environment failures. Do not execute untrusted repositories through this fixture runner.
+2. Extend the local Docker adapter to dependency-aware reproductions and a PACE-supported
+   execution environment. Record environment failures. Do not execute untrusted repositories
+   through the synthetic fixture runner.
 3. Introduce source-derived candidate actions and teacher-generated hypotheses. Measure
    action-pool coverage and offline headroom before training an expensive selector.
 4. Train on outcomes of alternative actions, including failures, and student-encountered
