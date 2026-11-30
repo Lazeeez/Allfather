@@ -1,0 +1,14 @@
+{
+  "schema": "diagnostic-component-reproductions-v1",
+  "scope": "Private exploratory validation controls. Never policy candidates, held-out evaluation or training labels.",
+  "cases": {
+    "immich-app/immich#31075": {
+      "base_commit": "762f93798dd012609aa5855e3dbbfc8e49089614",
+      "script": "data/research/probes/immich_encoding_controls.py",
+      "script_sha256": "ab3980f43d2de3027109954c94316f67c8531cfaa016b777f0db9801bf4092d8",
+      "source_paths": ["machine-learning/immich_ml/models/clip/textual.py"],
+      "verifier": "immich-encoding-component-v1",
+      "scope": "Six extracted config-loading/path methods, three authored JSON fixtures, two locales, original and locally authored UTF-8 repair. No full service, original user fixture, upstream fix or model inference."
+    }
+  }
+}

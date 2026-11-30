@@ -67,6 +67,10 @@ model dependency. Python and TypeScript share a numerical contract test. Browser
 generation, feature extraction, model loading and UI integration are not implemented yet.
 The smoke weights are not shipped as a product model.
 
+The [natural-issue collection](diagnostic-repository-pilot.md) and
+[controlled component reproduction](diagnostic-reproduction.md) now provide exploratory
+repository evidence. They remain separate from the toy trainer and do not export policy labels.
+
 ## PACE
 
 The smoke job is CPU-only. After configuring a permitted account/CPU partition, submit:
