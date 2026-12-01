@@ -153,3 +153,54 @@ Both implemented cases belong to Immich. This is still one project's exploratory
 with no cross-project generalization result. `training_eligible` remains false for all results.
 The expanded private registry and source recipe invalidate older run directories for resume;
 use a fresh directory for this version.
+
+## Hermes delegation constructor wiring
+
+The next local check covers `NousResearch/hermes-agent#80465`, pinned to
+`b7329647a9d7caea531032bd8a9026abbd807594`. It executes the actual extracted
+`_build_child_agent` function from `tools/delegate_tool.py` inside the bounded container.
+It does not import the full module. A fake `AIAgent` constructor records its keyword arguments;
+configuration, tools, prompts, credential-pool resolution, delegation context and lifecycle
+hooks use explicit dependency doubles. No provider, API credentials, session database or model
+inference is involved. This is reported as `component_wiring_reproduced`, separately from the
+two component behavior reproductions above.
+
+The full crossed matrix contains 36 constructor calls:
+
+- Parent fallback: absent, empty or one configured fallback entry.
+- Provider override: absent, explicitly the parent's provider or a different provider.
+- Model override: absent or an explicit child model.
+- Code: original or a locally authored candidate repair.
+
+The original function forwards the parent's configured fallback entry even with an explicit
+provider override. Neighboring provider-preference filters are already cleared in that case.
+The candidate repair changes exactly one assignment: use no inherited fallback when
+`override_provider` is truthy, otherwise retain the original expression. It preserves inherited
+fallback for unpinned-provider controls. An explicit model without an explicit provider still
+inherits fallback in this candidate; broader model-pinning semantics are not addressed.
+
+The verifier checks the complete matrix, the forwarded provider/model/fallback/filter values,
+quiet mode, exactly one constructor call per cell, unchanged parent attributes, source hashes
+and original/repaired function AST identities. It rejects a repair that clears fallback for
+every child, changes model forwarding or silently drops control cells.
+
+This establishes a configuration-forwarding mechanism only. It does **not** establish that
+the real constructor retains that chain, that an API error activates fallback, that the child
+silently switches models, or that the candidate repair preserves production behavior. Those
+runtime and integration checks remain open. The report already describes the mechanism;
+this is exposed exploratory evidence, not a blind diagnostic task or a new research result.
+
+The 2026-12-01 run `runs/diagnostic-component-v3` passed all 36 wiring checks and retained the
+36 encoding checks and 16 pairing scenarios in about 3.9 seconds total:
+
+| Status | Cases |
+|---|---:|
+| Component behavior reproduced with controls | 2 |
+| Constructor wiring reproduced with doubles | 1 |
+| Reproduction not implemented | 3 |
+| Full application reproduced | 0 |
+
+The wiring evidence adds a second project, but does not turn these cases into independent,
+validated training labels or a generalization evaluation. `training_eligible` remains false.
+The original PACE package and its public teacher inputs are unchanged; this private validation
+harness was not supplied to that running teacher job.

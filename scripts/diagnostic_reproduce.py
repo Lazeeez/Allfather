@@ -15,6 +15,8 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
 from allfather.diagnosis import docker_runner  # noqa: E402
+from allfather.diagnosis.delegation import SOURCE as DELEGATION_PATH  # noqa: E402
+from allfather.diagnosis.delegation import verify_delegation  # noqa: E402
 from allfather.diagnosis.pairing import POOL_PATH, SESSION_PATH, verify_pairing  # noqa: E402
 from allfather.diagnosis.reproduction import verify_encoding  # noqa: E402
 from allfather.diagnosis.snapshot import Snapshot, SnapshotError, safe_path  # noqa: E402
@@ -24,6 +26,7 @@ from scripts.diagnostic_repositories import validate, write_json  # noqa: E402
 SCOPE = "Exploratory component reproduction with authored fixtures/repairs; not full-application reproduction or training labels."
 ENCODING_PATH = "machine-learning/immich_ml/models/clip/textual.py"
 SOURCE_PATHS = {
+    "hermes-delegation-wiring-v1": {DELEGATION_PATH},
     "immich-encoding-component-v1": {ENCODING_PATH},
     "immich-rknn-pairing-component-v1": {POOL_PATH, SESSION_PATH},
 }
@@ -96,6 +99,10 @@ def collect(case: dict, entry: dict | None, cache: Path, image: dict) -> dict:
                     )
                 elif entry["verifier"] == "immich-rknn-pairing-component-v1":
                     row["verification"] = verify_pairing(execution["observation"], hashes)
+                elif entry["verifier"] == "hermes-delegation-wiring-v1":
+                    row["verification"] = verify_delegation(
+                        execution["observation"], hashes[DELEGATION_PATH]
+                    )
                 else:
                     raise ValueError("unknown reproduction verifier")
                 row["status"] = row["verification"]["status"]
@@ -117,6 +124,7 @@ def summarize(rows: list[dict], identity: str, raw: bytes) -> dict:
         "case_statuses": dict(counts),
         "implemented_cases": len(rows) - counts["not_implemented"],
         "component_reproduced": counts["component_reproduced"],
+        "component_wiring_reproduced": counts["component_wiring_reproduced"],
         "full_application_reproduced": 0,
         "seconds": sum(r["seconds"] for r in rows),
         "training_eligible": False,
@@ -176,7 +184,13 @@ def main(argv: list[str] | None = None) -> int:
     summary = summarize(rows, identity, raw)
     write_json(args.out / "summary.json", summary)
     print(json.dumps(summary, indent=2))
-    return int(any(r["status"] not in {"not_implemented", "component_reproduced"} for r in rows))
+    return int(
+        any(
+            r["status"]
+            not in {"not_implemented", "component_reproduced", "component_wiring_reproduced"}
+            for r in rows
+        )
+    )
 
 
 if __name__ == "__main__":
