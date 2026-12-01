@@ -133,9 +133,10 @@ identity is a content hash; the model name remains the operator's declared ident
 Imported priors are uniform assumptions. Every proposal/script stays `unreviewed` and every
 artifact remains `training_eligible: false`.
 
-The GPU runner currently has contract and mocked-generation tests; it has not completed a
-real teacher run. The configured PACE SSH endpoint timed out from this machine. The user is
-running cluster commands manually. No teacher inference or new policy training is yet verified.
+The first real GPU run, job 7445063, completed all six generations but produced zero valid
+proposals. Its [audit and failure analysis](diagnostic-teacher-7445063.md) retain the original
+evidence and explain the revised prompt. The user runs cluster commands manually. No policy
+training or teacher-generated diagnostic execution has occurred.
 
 ### Manual PACE pilot prepared on 2026-12-01
 
@@ -181,7 +182,7 @@ proposals still require review and are not training labels.
 
 ### Package and return verification
 
-The original v1 package remains frozen while its manually submitted job runs. Future
+The original v1 package remains frozen after its completed run. Future
 packages can be produced from committed code with:
 
 ```powershell
@@ -277,7 +278,7 @@ an additional natural-bug reproduction. No teacher proposals have been executed 
 
 ## Next gates
 
-1. Retrieve and audit the frozen six-case teacher pilot the user has submitted manually on PACE.
+1. Run the separate revised-prompt pilot after the first six-case run produced no valid proposals.
 2. Review generated hypotheses and scripts, then execute approved diagnostic alternatives with
    the existing bounded repository runner. Keep unexpected outcomes and environment failures.
 3. Validate action-pool coverage and measured headroom before training. Two component

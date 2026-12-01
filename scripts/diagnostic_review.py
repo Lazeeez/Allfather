@@ -27,6 +27,8 @@ from scripts.diagnostic_proposals import json_bytes, load_rows, validate_respons
 from scripts.diagnostic_stage_teacher import FILES, MODEL, REVISION  # noqa: E402
 from scripts.diagnostic_teacher import messages, parse_completion  # noqa: E402
 
+LEGACY_ASSET_SCANNER_SHA256 = "e4917309756be3b9e95fb82954f257b89857f8e4347e96243ef3dd17a3a9fdb7"
+
 
 def read(path: Path) -> bytes:
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 10_000_000:
@@ -204,7 +206,13 @@ def audit(package: Path, run: Path) -> dict:
         ):
             fail("missing runtime provenance")
         assets = recipe["assets"]
-        if set(assets) != set(FILES) or any(
+        # The original v1 runner also hashed snapshot_download's tree-cache JSON.
+        # Retain that exact legacy identity; accept no other unrequested asset.
+        legacy_cache = f".cache/huggingface/trees/{REVISION}.json"
+        allowed_names = [set(FILES)]
+        if recipe["sources"]["scripts/diagnostic_teacher.py"] == LEGACY_ASSET_SCANNER_SHA256:
+            allowed_names.append(set(FILES) | {legacy_cache})
+        if set(assets) not in allowed_names or any(
             not isinstance(v, str) or len(v) != 64 or any(c not in "0123456789abcdef" for c in v)
             for v in assets.values()
         ):

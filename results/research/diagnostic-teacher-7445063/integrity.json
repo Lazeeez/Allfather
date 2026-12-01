@@ -1,0 +1,67 @@
+{
+  "schema": "diagnostic-teacher-review-v1",
+  "package_sha256": "7d5f0ea587b87b24db99a0af4768a9771870e46eb2c75a0d3673c03370e992f9",
+  "source_commit": "6d0ba27637e8561209343a5f845b6eeb8df1ff8e",
+  "artifact_sha256": {
+    "download.json": "36e85ae697891f0c1ff53da62817aa17c5cd1d222d7093019438af7c4d16847b",
+    "generations.execution.json": "d108f95e362368a2c0f62349eeec044b4649a89e7266ca109ab823a4203ac808",
+    "generations.jsonl": "f141869f11df099551961cfe5f51f53366aab818a9bc7dcaf4b4e2f18cbcd168",
+    "summary.json": "895e927f93fa20a86ea9eba74314ccb59fe3f19aa7ae9a5e3676ca2ca53539b8",
+    "setup-1796096949436162279.json": "5f87f01cb24d028bf64ed7d36455a47badb7a70342f1eebbd267a580e6cc9e11"
+  },
+  "execution_manifest_sha256": "d108f95e362368a2c0f62349eeec044b4649a89e7266ca109ab823a4203ac808",
+  "download": {
+    "model": "Qwen/Qwen2.5-Coder-7B-Instruct",
+    "revision": "c03e6d358207e414f1eca0bb1891e29f1db0e242",
+    "files": [
+      "config.json",
+      "generation_config.json",
+      "merges.txt",
+      "model.safetensors.index.json",
+      "tokenizer.json",
+      "tokenizer_config.json",
+      "vocab.json",
+      "model-00001-of-00004.safetensors",
+      "model-00002-of-00004.safetensors",
+      "model-00003-of-00004.safetensors",
+      "model-00004-of-00004.safetensors"
+    ],
+    "status": "complete",
+    "bytes": 15242788143,
+    "seconds": 17.065531380008906
+  },
+  "setups": [
+    {
+      "execution_manifest_sha256": "d108f95e362368a2c0f62349eeec044b4649a89e7266ca109ab823a4203ac808",
+      "preparation_seconds": 122.75664790486917,
+      "device": "NVIDIA L40S",
+      "cuda_version": "13.0",
+      "slurm_job_id": "7445063",
+      "scope": "Asset hashing and model load for this invocation; generation timings are recorded per case."
+    }
+  ],
+  "missing_artifacts": [],
+  "expected_cases": 6,
+  "recorded_cases": 6,
+  "valid_proposals": 0,
+  "complete": true,
+  "statuses": {
+    "invalid_proposal": 6
+  },
+  "training_eligible": false,
+  "scope": "Consistency against the retained local package, not attestation of remote execution or model quality. Missing and failed cases remain in the denominator. No scripts executed.",
+  "return_archive_sha256": "d8acea5454c7e92abcefae484c1a4e8bf8962ef6c38f8bdfb6593a4e3add2741",
+  "checked_on": "2026-12-01",
+  "publisher_weight_hash_matches": 4,
+  "classification": {
+    "observation_instead_of_proposal": 5,
+    "incomplete_predictions_and_unusable_scripts": 1,
+    "markdown_fenced_completions": 3
+  },
+  "classification_scope": "Human/assistant inspection of retained raw completions, not repaired or accepted responses. Counts overlap for Markdown fences.",
+  "slurm_reported_walltime": "00:04:40",
+  "slurm_reported_memory": "17406040K",
+  "slurm_exit_code": "not supplied in returned log",
+  "model_asset_revision_without_cache": "sha256:5a31fecd378f813689cdee36fb5c9e67a51560416c4fe1fd4f5f78da601cf820",
+  "input_archive_sha256": "3cdc162914f213bbeeb392f58dd7aa702356accd06e4a3c29ff64ec4766b35ec"
+}

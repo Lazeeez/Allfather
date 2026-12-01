@@ -254,6 +254,10 @@ def test_teacher_assets_are_local_and_content_addressed(tmp_path):
     weights = tmp_path / "model.safetensors"
     weights.write_bytes(b"test fixture, not real weights")
     before = diagnostic_teacher.assets(tmp_path)
+    cache = tmp_path / ".cache/huggingface/trees"
+    cache.mkdir(parents=True)
+    (cache / "fixture.json").write_text('{"local_cache_metadata":1}', encoding="utf-8")
+    assert diagnostic_teacher.assets(tmp_path) == before
     weights.write_bytes(b"changed fixture weights")
     assert before["model.safetensors"] != diagnostic_teacher.assets(tmp_path)["model.safetensors"]
 

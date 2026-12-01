@@ -29,7 +29,9 @@ def assets(directory: Path) -> dict:
     files = sorted(
         p
         for p in directory.rglob("*")
-        if p.is_file() and p.suffix in {".json", ".safetensors", ".model", ".txt", ".jinja"}
+        if p.is_file()
+        and ".cache" not in p.relative_to(directory).parts
+        and p.suffix in {".json", ".safetensors", ".model", ".txt", ".jinja"}
     )
     if (
         not (directory / "config.json").is_file()

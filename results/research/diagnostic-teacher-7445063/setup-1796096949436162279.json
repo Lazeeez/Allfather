@@ -1,0 +1,8 @@
+{
+  "execution_manifest_sha256": "d108f95e362368a2c0f62349eeec044b4649a89e7266ca109ab823a4203ac808",
+  "preparation_seconds": 122.75664790486917,
+  "device": "NVIDIA L40S",
+  "cuda_version": "13.0",
+  "slurm_job_id": "7445063",
+  "scope": "Asset hashing and model load for this invocation; generation timings are recorded per case."
+}

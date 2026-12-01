@@ -1,0 +1,14 @@
+{
+  "schema": "diagnostic-teacher-summary-v1",
+  "execution_manifest_sha256": "d108f95e362368a2c0f62349eeec044b4649a89e7266ca109ab823a4203ac808",
+  "teacher": {
+    "model": "Qwen/Qwen2.5-Coder-7B-Instruct",
+    "revision": "sha256:b54e39d76f61feb1e85976df013edd7a87fd0e07ca55e6442bb93fba58ee941d"
+  },
+  "cases": 6,
+  "valid_proposals": 0,
+  "generation_seconds": 40.97427336405963,
+  "generation_sha256": "f141869f11df099551961cfe5f51f53366aab818a9bc7dcaf4b4e2f18cbcd168",
+  "training_eligible": false,
+  "scope": "Unreviewed teacher suggestions, not executed diagnostics or validated labels. max_time is a soft generation limit; Slurm bounds the job."
+}

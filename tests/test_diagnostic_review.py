@@ -10,7 +10,7 @@ import pytest
 from allfather.eval.execution import digest, make_plan, source_hashes
 from scripts import diagnostic_review as review
 from scripts.diagnostic_proposals import json_bytes, validate_response
-from scripts.diagnostic_stage_teacher import FILES, MODEL
+from scripts.diagnostic_stage_teacher import FILES, MODEL, REVISION
 
 
 def write(path, value, *, lines=False):
@@ -195,6 +195,42 @@ def test_review_valid_summary_and_setup(returned):
     assert report["complete"]
     assert "setup-1.json" in report["artifact_sha256"]
     assert report["missing_artifacts"] == ["download.json"]
+
+
+@pytest.mark.parametrize(
+    "cache_name,legacy",
+    [
+        (f".cache/huggingface/trees/{REVISION}.json", True),
+        (".cache/unexpected.json", True),
+        (f".cache/huggingface/trees/{REVISION}.json", False),
+    ],
+)
+def test_legacy_tree_metadata_keeps_original_identity_but_other_assets_are_rejected(
+    returned, cache_name, legacy, monkeypatch
+):
+    package, run, tasks, plan, rows = returned
+    if legacy:
+        monkeypatch.setattr(
+            review,
+            "LEGACY_ASSET_SCANNER_SHA256",
+            plan["recipe"]["sources"]["scripts/diagnostic_teacher.py"],
+        )
+    plan["recipe"]["assets"][cache_name] = "e" * 64
+    teacher = {"model": MODEL, "revision": "sha256:" + digest(json_bytes(plan["recipe"]["assets"]))}
+    plan["recipe"]["teacher"] = teacher
+    write(run / "generations.execution.json", plan)
+    identity = digest((run / "generations.execution.json").read_bytes())
+    for row in rows:
+        row["execution_manifest_sha256"] = identity
+        row["response"]["teacher"] = teacher
+    write(run / "generations.jsonl", rows, lines=True)
+    if legacy and cache_name.endswith(f"/{REVISION}.json"):
+        result = review.audit(package, run)
+        assert result["cases"][0]["generation"]["response"]["teacher"] == teacher
+        assert result["execution_manifest_sha256"] == identity
+    else:
+        with pytest.raises(ValueError, match="asset hashes"):
+            review.audit(package, run)
 
 
 def return_archive(target, package, run, mutation=None):
