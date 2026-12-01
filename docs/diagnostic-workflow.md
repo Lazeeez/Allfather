@@ -88,8 +88,8 @@ process time is recorded separately from the selection policy's estimated costs.
 weights/tokenizer/config assets, records library versions, uses local-only loading with remote
 code disabled, and requires a CUDA GPU for actual generation. It never downloads a model,
 calls a provider API or executes generated code. The chosen model must fit one allocated GPU.
-No model is selected or downloaded automatically; access to the cluster and available assets
-must be checked before choosing the pilot model and allocation.
+The generic launcher expects an explicitly selected local model. The separate manual PACE
+pilot below now stages one pinned model on its allocated compute node.
 
 On a configured PACE checkout with its existing environment and staged public tasks/model:
 
@@ -134,8 +134,50 @@ Imported priors are uniform assumptions. Every proposal/script stays `unreviewed
 artifact remains `training_eligible: false`.
 
 The GPU runner currently has contract and mocked-generation tests; it has not completed a
-real teacher run. The configured PACE SSH endpoint timed out from this machine. No PACE job,
-teacher inference, new trained policy, deployment or paid-service call was performed.
+real teacher run. The configured PACE SSH endpoint timed out from this machine. The user is
+running cluster commands manually. No teacher inference or new policy training is yet verified.
+
+### Manual PACE pilot prepared on 2026-12-01
+
+The user reported PyTorch 2.14.0+cu130, Transformers 5.17.0, huggingface-hub 1.33.0
+and safetensors 0.8.0 in `~/scratch/Odin/.venv`, with L40S GPUs listed in `coc-gpu`.
+The checked model locations had no model configurations. Existing untracked adapters,
+research results and logs in that checkout must be preserved.
+
+`cluster/research/diagnostic-teacher-pilot.sbatch` is the dedicated first-run launcher.
+It uses that existing Python environment from a separate extracted code/input package.
+It stages [Qwen2.5-Coder-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct)
+at revision `c03e6d358207e414f1eca0bb1891e29f1db0e242`, verified against the publisher's
+Hub metadata. This is a conservative pipeline baseline, not a selected final research teacher.
+The BF16 weights contain about 15.2 GB of parameters. One L40S is expected to accommodate
+the model and bounded pilot context; actual memory and throughput remain unmeasured here.
+
+The staging helper requests an exact file list and revision with no authentication token,
+requires an allocated CUDA GPU and at least 25 GiB free under node-local `/tmp`, and records
+download success/failure, revision, bytes and elapsed time. All model/framework caches go
+to a unique temporary directory. The job removes that directory on ordinary exit or a handled
+termination signal; forced termination can prevent cleanup. No model files are downloaded
+to shared scratch. Model loading and inference then run with Hugging Face offline settings.
+Generated scripts are validated but never executed by this job.
+
+Submit from the extracted package, after checking its `FILES.sha256`:
+
+```bash
+mkdir -p runs/logs
+sbatch --account=coc --qos=coc-ice --partition=coc-gpu \
+  --nodes=1 --ntasks=1 --gres=gpu:l40s:1 --cpus-per-task=4 --mem=64G \
+  --time=01:00:00 --job-name=diagnostic-teacher \
+  --output=runs/logs/teacher-%j.log \
+  cluster/research/diagnostic-teacher-pilot.sbatch
+```
+
+These account/QOS settings come from the user's previously successful PACE allocation.
+The hour is a wall-time ceiling, not a runtime estimate; queue wait is additional.
+Outputs go to `runs/teacher-JOBID`, including the staging record. Contract failures deliberately
+produce a nonzero job exit and remain in `generations.jsonl`; do not silently rerun/drop them.
+Return the entire output directory and Slurm log even if no `summary.json` was produced.
+Only a fully valid six-case batch proceeds automatically to proposal ingestion; the resulting
+proposals still require review and are not training labels.
 
 ## Next gates
 
