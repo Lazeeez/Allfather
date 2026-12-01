@@ -204,3 +204,52 @@ The wiring evidence adds a second project, but does not turn these cases into in
 validated training labels or a generalization evaluation. `training_eligible` remains false.
 The original PACE package and its public teacher inputs are unchanged; this private validation
 harness was not supplied to that running teacher job.
+
+## RAGFlow manual-parser dispatch
+
+The local controls now cover `infiniflow/ragflow#18649`, pinned to
+`4afa19e7e478ac534d976778082eae22def83a1d`. The harness extracts the complete `chunk`
+function and `Docx.__call__` from `rag/app/manual.py`, whose SHA256 is
+`b50c51d3b2622f64d13bc8185f7cbb05cb387e3e914f4a401cab09c68d895598`.
+It executes those functions in the bounded container, replacing tokenizer helpers and parser
+entry points with explicit doubles. `Document` and the PDF parser record arguments and stop
+execution at their boundaries. Module initialization, parser base classes, python-docx,
+document iteration, OCR, figure processing and model calls do not execute.
+
+The 36-cell matrix crosses original/candidate code with six filenames (`report.doc`,
+`report.DOC`, `report.docx`, `report.DOCX`, `report.pdf`, `report.docx.bak`) and three inputs:
+a filename with no binary argument, the eight-byte OLE header, and the four-byte ZIP header.
+These headers are authored byte-forwarding fixtures, not valid documents.
+
+The original code sends both DOC and DOCX names to the extracted `Docx.__call__`, which
+forwards a filename or `BytesIO` to `Document`. The candidate changes exactly one regex
+constant in `chunk`, from `\.docx?$` to `\.docx$`. Both DOC case variants then reach the
+existing unsupported-format error. DOCX and PDF routing and their supplied arguments remain
+unchanged; `.docx.bak` remains unsupported. The verifier requires the full matrix, exact
+boundary arguments, expected rejection messages, one or zero parser calls as appropriate,
+source hashes and original/changed AST identities. Missing cells, unrelated exceptions,
+blanket rejection and changed payloads do not count as passing controls.
+
+This establishes dispatch wiring, not the reported python-docx exception or successful parsing.
+The candidate rejects legacy DOC; it does not add conversion or legacy-format support. An OLE
+header under a DOCX name still reaches `Document` in both variants. Content sniffing, malformed
+document handling, user-facing conversion guidance and integration with valid documents remain
+untested. The report already discloses the mechanism, so this is exploratory validation rather
+than a blind diagnosis or research contribution.
+
+The run `runs/diagnostic-component-v4` passed all 36 dispatch checks in about 0.95 seconds and
+retained all existing encoding, pairing and delegation checks. Total collection time was about
+5.2 seconds. The execution manifest, raw results and summary are preserved under
+`results/research/diagnostic-component-v4/`.
+
+| Status | Cases |
+|---|---:|
+| Component behavior reproduced with controls | 2 |
+| Component wiring reproduced with doubles | 2 |
+| Reproduction not implemented | 2 |
+| Full application reproduced | 0 |
+
+The four implemented checks span Immich, Hermes and RAGFlow. Different control cells are not
+independent bug samples, and the wiring checks are not equivalent to behavior reproductions.
+Hermes title generation and RAGFlow Python 3.13 dependency installation remain unimplemented.
+All results remain `training_eligible: false`. The submitted PACE package is unchanged.

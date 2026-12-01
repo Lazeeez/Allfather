@@ -17,6 +17,8 @@ sys.path.insert(0, str(ROOT))
 from allfather.diagnosis import docker_runner  # noqa: E402
 from allfather.diagnosis.delegation import SOURCE as DELEGATION_PATH  # noqa: E402
 from allfather.diagnosis.delegation import verify_delegation  # noqa: E402
+from allfather.diagnosis.dispatch import SOURCE as DISPATCH_PATH  # noqa: E402
+from allfather.diagnosis.dispatch import verify_dispatch  # noqa: E402
 from allfather.diagnosis.pairing import POOL_PATH, SESSION_PATH, verify_pairing  # noqa: E402
 from allfather.diagnosis.reproduction import verify_encoding  # noqa: E402
 from allfather.diagnosis.snapshot import Snapshot, SnapshotError, safe_path  # noqa: E402
@@ -26,6 +28,7 @@ from scripts.diagnostic_repositories import validate, write_json  # noqa: E402
 SCOPE = "Exploratory component reproduction with authored fixtures/repairs; not full-application reproduction or training labels."
 ENCODING_PATH = "machine-learning/immich_ml/models/clip/textual.py"
 SOURCE_PATHS = {
+    "ragflow-manual-dispatch-v1": {DISPATCH_PATH},
     "hermes-delegation-wiring-v1": {DELEGATION_PATH},
     "immich-encoding-component-v1": {ENCODING_PATH},
     "immich-rknn-pairing-component-v1": {POOL_PATH, SESSION_PATH},
@@ -102,6 +105,10 @@ def collect(case: dict, entry: dict | None, cache: Path, image: dict) -> dict:
                 elif entry["verifier"] == "hermes-delegation-wiring-v1":
                     row["verification"] = verify_delegation(
                         execution["observation"], hashes[DELEGATION_PATH]
+                    )
+                elif entry["verifier"] == "ragflow-manual-dispatch-v1":
+                    row["verification"] = verify_dispatch(
+                        execution["observation"], hashes[DISPATCH_PATH]
                     )
                 else:
                     raise ValueError("unknown reproduction verifier")
