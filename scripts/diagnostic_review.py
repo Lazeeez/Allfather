@@ -364,24 +364,20 @@ def render(report: dict) -> str:
     return "".join(parts) + "</html>"
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--package", type=Path, required=True, help="original locally retained package"
-    )
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--run", type=Path, help="returned teacher-JOBID directory")
-    source.add_argument("--archive", type=Path, help="bounded teacher-JOBID-return.tar.gz archive")
-    parser.add_argument("--out", type=Path, required=True)
-    args = parser.parse_args(argv)
-    if args.archive:
-        verify_package(args.package)
+def read_report(package: Path, *, run: Path | None = None, archive: Path | None = None) -> dict:
+    if (run is None) == (archive is None):
+        fail("provide exactly one returned run directory or archive")
+    if archive:
+        verify_package(package)
         with tempfile.TemporaryDirectory(prefix="allfather-teacher-review-") as temporary:
-            run = unpack_return(args.archive, Path(temporary) / "return", args.package)
-            report = audit(args.package, run)
-        report["return_archive_sha256"] = digest(args.archive.read_bytes())
-    else:
-        report = audit(args.package, args.run)
+            extracted = unpack_return(archive, Path(temporary) / "return", package)
+            report = audit(package, extracted)
+        report["return_archive_sha256"] = digest(archive.read_bytes())
+        return report
+    return audit(package, run)
+
+
+def review_template(report: dict) -> list[dict]:
     reviews = []
     for case in report["cases"]:
         if case["status"] != "ok":
@@ -397,9 +393,25 @@ def main(argv=None):
                     "script_sha256": hashlib.sha256(action["script"].encode()).hexdigest(),
                     "decision": "pending",
                     "reviewer": "",
+                    "reviewer_kind": "unspecified",
                     "rationale": "",
                 }
             )
+    return reviews
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--package", type=Path, required=True, help="original locally retained package"
+    )
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--run", type=Path, help="returned teacher-JOBID directory")
+    source.add_argument("--archive", type=Path, help="bounded teacher-JOBID-return.tar.gz archive")
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args(argv)
+    report = read_report(args.package, run=args.run, archive=args.archive)
+    reviews = review_template(report)
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out / "audit.json").write_text(
         json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8", newline="\n"

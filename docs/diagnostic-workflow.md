@@ -220,8 +220,60 @@ shows public evidence, hypotheses, scripts, predicted categories and failures. I
 non-discriminating actions, hypotheses indistinguishable under every predicted action, and
 identical script bodies. These are static properties of tentative proposals, not measured
 headroom or diagnostic utility. All cases remain in the denominator. No proposal is approved
-or made training-eligible by preparing the packet. Review-decision ingestion and reviewed-action
-execution are separate follow-up steps.
+or made training-eligible by preparing the packet.
+
+### Reviewed action collection
+
+`scripts/diagnostic_actions.py` independently re-audits the returned teacher artifacts before
+accepting any review decisions. Copy the packet's `reviews.jsonl` to a separate decisions file
+and edit only `decision`, `reviewer`, `reviewer_kind` and `rationale`. Keep all rows, including
+actions that remain pending. Context, response and script hashes must remain unchanged.
+
+Decisions are `pending`, `approve`, `reject` or `defer`. A non-pending decision needs a named
+reviewer, nonempty rationale and a declared kind (`author`, `assistant` or `independent`).
+These fields document attribution; they do not authenticate identity or establish independence.
+Assistant review must be labelled `assistant`. Approval means the exact proposed action was
+reviewed for execution, not that its predictions are correct or its outcome is a valid label.
+Revising a script requires a separately bound proposal/review; a stale approval cannot authorize it.
+
+First prepare the action plan locally, without accessing Docker or running source:
+
+```powershell
+.venv/Scripts/python.exe scripts/diagnostic_actions.py --package runs/diagnostic-package-check/diagnostic-pace-v1 --archive runs/teacher-JOBID-return.tar.gz --reviews runs/teacher-JOBID-review/reviews-decisions.jsonl --out runs/actions-JOBID-v1
+```
+
+Inspect `action-plan.json`. To collect the approved actions, run the same command with
+`--execute-approved`. Only approved rows reach the existing bounded local Docker runner.
+The image must already be cached; this command does not pull images, fetch missing Git objects,
+install dependencies, contact PACE or call any model/provider. It uses the pinned pre-fix
+snapshots and mounts only the action's declared source paths. Full-file SHA256 values must
+match the public evidence supplied to the teacher. A mismatch stops that action before execution.
+
+The container retains the existing no-network, read-only filesystem, unprivileged user,
+512 MiB memory, one CPU, 64-process and 16 KiB output bounds. The per-process timeout is at most
+20 seconds. The default collection budget is 300 seconds (`--budget-seconds`), including
+per-action snapshot reads, execution and cleanup; startup/cleanup can overrun it. Validation
+and Docker preflight are recorded separately in per-invocation records. Unstarted actions
+remain `budget_exhausted`; failed and skipped actions are never removed from the output.
+
+An observation must contain exactly one `observation` field with a nonempty categorical string
+of at most 200 characters. Duplicate keys, nonfinite values, extra fields and structured values
+are rejected. An unpredicted category is `unexpected_outcome`, not evidence for a surviving
+hypothesis. Late execution is retained but not accepted as an observed outcome. Even a predicted
+category only establishes agreement with a tentative table, not diagnostic correctness.
+
+`observations.jsonl` and `summary.json` retain every action decision and every original case,
+including teacher failures. Resume uses the same frozen review, script, source, runtime, image
+and budget recipe; completed rows, including failures, are not retried. Changed decisions or
+recipes require a fresh output directory. Do not collect concurrently into the same directory.
+Every artifact remains `training_eligible: false`. This collects alternative-action evidence;
+it does not yet run a learned sequential policy on natural bugs.
+
+Local validation includes mocked failure/budget/resume tests and an authored Docker contract
+check in `runs/diagnostic-action-contract-v1`: a script read one declared RAGFlow source file
+without importing or executing that repository's code, returning the expected `present`
+category in about 1.1 seconds. This is a runner check, not a teacher-generated diagnostic or
+an additional natural-bug reproduction. No teacher proposals have been executed at this stage.
 
 ## Next gates
 
