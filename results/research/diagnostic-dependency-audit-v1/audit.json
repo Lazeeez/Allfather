@@ -1,0 +1,80 @@
+{
+  "schema": "diagnostic-dependency-artifact-audit-v1",
+  "case_id": "infiniflow/ragflow#18132",
+  "base_commit": "75363af54b54feda3b28395d3d53e3cf3946c2db",
+  "project_requires_python": "<3.14,>=3.13",
+  "dependency": "editdistance==0.8.1",
+  "release_requires_python": ">=3.8",
+  "release_file_count": 71,
+  "targets": [
+    {
+      "python": "3.12",
+      "implementation": "CPython",
+      "platform": "win_amd64",
+      "project_python_allowed": false,
+      "release_python_allowed": true,
+      "compatible_non_yanked_wheels": [
+        "editdistance-0.8.1-cp312-cp312-win_amd64.whl"
+      ]
+    },
+    {
+      "python": "3.12",
+      "implementation": "CPython",
+      "platform": "win32",
+      "project_python_allowed": false,
+      "release_python_allowed": true,
+      "compatible_non_yanked_wheels": [
+        "editdistance-0.8.1-cp312-cp312-win32.whl"
+      ]
+    },
+    {
+      "python": "3.12",
+      "implementation": "CPython",
+      "platform": "win_arm64",
+      "project_python_allowed": false,
+      "release_python_allowed": true,
+      "compatible_non_yanked_wheels": []
+    },
+    {
+      "python": "3.13",
+      "implementation": "CPython",
+      "platform": "win_amd64",
+      "project_python_allowed": true,
+      "release_python_allowed": true,
+      "compatible_non_yanked_wheels": []
+    },
+    {
+      "python": "3.13",
+      "implementation": "CPython",
+      "platform": "win32",
+      "project_python_allowed": true,
+      "release_python_allowed": true,
+      "compatible_non_yanked_wheels": []
+    },
+    {
+      "python": "3.13",
+      "implementation": "CPython",
+      "platform": "win_arm64",
+      "project_python_allowed": true,
+      "release_python_allowed": true,
+      "compatible_non_yanked_wheels": []
+    }
+  ],
+  "source_distributions": [
+    {
+      "filename": "editdistance-0.8.1.tar.gz",
+      "sha256": "d1cdf80a5d5014b0c9126a69a42ce55a457b457f6986ff69ca98e4fe4d2d8fed",
+      "yanked": false
+    }
+  ],
+  "build_success": null,
+  "root_cause_verified": false,
+  "training_eligible": false,
+  "scope": "Current frozen PyPI metadata and pinned project constraints, not historical index completeness or install/build reproduction. Standard CPython ABIs only; no free-threaded/debug build, custom index, Conda package, resolver or compiler evaluation. Missing wheels do not establish source incompatibility. A wheel for Python 3.12 does not make that interpreter valid for this project.",
+  "provenance": {
+    "metadata_sha256": "bc552062d6ab6b2a1cb28668311f98123c66731c49efbc611966b00ba25fc7f8",
+    "project_sha256": "dea756e6c469ae82c3350b0405dee2681704e0b1f61c8c06fab59fe9a1af1ee1",
+    "script_sha256": "18ec0aacdc03a267c9bc775328b5a7865252c278265de25bbd343211dc40337f",
+    "packaging_version": "26.3"
+  }
+}

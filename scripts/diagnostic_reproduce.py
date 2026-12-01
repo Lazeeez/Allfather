@@ -22,12 +22,15 @@ from allfather.diagnosis.dispatch import verify_dispatch  # noqa: E402
 from allfather.diagnosis.pairing import POOL_PATH, SESSION_PATH, verify_pairing  # noqa: E402
 from allfather.diagnosis.reproduction import verify_encoding  # noqa: E402
 from allfather.diagnosis.snapshot import Snapshot, SnapshotError, safe_path  # noqa: E402
+from allfather.diagnosis.title_routing import SOURCE as TITLE_PATH  # noqa: E402
+from allfather.diagnosis.title_routing import verify_title_routing  # noqa: E402
 from allfather.eval.execution import bind_run, digest, make_plan, source_hashes  # noqa: E402
 from scripts.diagnostic_repositories import validate, write_json  # noqa: E402
 
 SCOPE = "Exploratory component reproduction with authored fixtures/repairs; not full-application reproduction or training labels."
 ENCODING_PATH = "machine-learning/immich_ml/models/clip/textual.py"
 SOURCE_PATHS = {
+    "hermes-title-routing-v1": {TITLE_PATH},
     "ragflow-manual-dispatch-v1": {DISPATCH_PATH},
     "hermes-delegation-wiring-v1": {DELEGATION_PATH},
     "immich-encoding-component-v1": {ENCODING_PATH},
@@ -109,6 +112,10 @@ def collect(case: dict, entry: dict | None, cache: Path, image: dict) -> dict:
                 elif entry["verifier"] == "ragflow-manual-dispatch-v1":
                     row["verification"] = verify_dispatch(
                         execution["observation"], hashes[DISPATCH_PATH]
+                    )
+                elif entry["verifier"] == "hermes-title-routing-v1":
+                    row["verification"] = verify_title_routing(
+                        execution["observation"], hashes[TITLE_PATH]
                     )
                 else:
                     raise ValueError("unknown reproduction verifier")

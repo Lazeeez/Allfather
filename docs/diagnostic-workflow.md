@@ -349,6 +349,6 @@ quality or a benefit from training.
 2. Review generated hypotheses and scripts, then execute approved diagnostic alternatives with
    the existing bounded repository runner. Keep unexpected outcomes and environment failures.
 3. Validate action-pool coverage and measured headroom before training. The two component
-   behavior reproductions and two wiring checks do not supply independently verified natural-bug labels.
+   behavior reproductions and three wiring checks do not supply independently verified natural-bug labels.
 4. Expand reproduction and independent review across projects, and seal a fresh confirmation set.
    Source proposals, distillation and information gain alone do not establish the research contribution.

@@ -105,9 +105,11 @@ Every summary sets `training_eligible` to false. Before generating research trai
 The separate [component reproduction runner](diagnostic-reproduction.md) now validates the
 Immich encoding issue with 36 controls and request/result pairing with 16 forced-schedule
 scenarios. It also checks Hermes delegation constructor wiring and RAGFlow manual-parser
-dispatch with dependency doubles, 36 controls each. These are two component behavior
-reproductions and two narrower wiring checks across three projects; two cases and
-full-application validation are still outstanding. No result is a validated training label.
+dispatch with dependency doubles, 36 controls each, plus Hermes automatic title routing with
+28 controls. These are two component behavior reproductions and three narrower wiring checks
+across three projects. The remaining dependency-installation case has an offline artifact and
+report audit, but its build failure and all full-application behavior remain unreproduced.
+No result is a validated training label.
 
 1. Independently review report provenance and construct reproducible failures with negative
    and repaired controls, including required dependencies and fixtures. Count setup failures.

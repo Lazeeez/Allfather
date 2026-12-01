@@ -1,0 +1,20 @@
+[
+  {
+    "file": "pypi-release.json",
+    "url": "https://pypi.org/pypi/editdistance/0.8.1/json",
+    "sha256": "bc552062d6ab6b2a1cb28668311f98123c66731c49efbc611966b00ba25fc7f8",
+    "bytes": 67145
+  },
+  {
+    "file": "report-1.png",
+    "url": "https://github.com/user-attachments/assets/d0225c26-d1db-439a-a081-e63cf757fe4c",
+    "sha256": "8ccb696da3f6a40453a027fb6821b94d9a629dc0834d98dc50f3143435a17458",
+    "bytes": 159327
+  },
+  {
+    "file": "report-2.png",
+    "url": "https://github.com/user-attachments/assets/d8dfdd7a-9ce8-4ff6-ad7e-7563b404b05b",
+    "sha256": "ce3ab97de029593b3f59a89e1eef2edd173c85c3475e4f6ee4b0b39724f74974",
+    "bytes": 194693
+  }
+]

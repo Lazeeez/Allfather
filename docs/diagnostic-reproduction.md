@@ -253,3 +253,71 @@ The four implemented checks span Immich, Hermes and RAGFlow. Different control c
 independent bug samples, and the wiring checks are not equivalent to behavior reproductions.
 Hermes title generation and RAGFlow Python 3.13 dependency installation remain unimplemented.
 All results remain `training_eligible: false`. The submitted PACE package is unchanged.
+
+## Hermes automatic title-model routing
+
+For case `NousResearch/hermes-agent#83636`, the next harness extracts the complete
+`_resolve_auto_route` function and `_FAST_MODEL_TASKS` declaration at commit
+`9da6d455c9e1f2bf74bb9f47766ee9fc52e17bfb`. Provider catalog lookup, client resolution,
+configuration reads, logging and fallback resolution use explicit doubles. Unexpected
+dependency paths fail the run. No full-module import, credentials, network, UI or generation
+is involved.
+
+The 28 controls cover both `opencode-zen` and `opencode-go`, title generation and compression,
+and three fake fast-model choices: absent, equal to the main model, or different. Four additional
+failure-path cells are included in that total: both provider names and both code variants when
+title client resolution returns unavailable and a configured fallback succeeds.
+
+The original route requests a fast model for titles and forwards a different nonempty choice
+to client resolution. Compression retains the main model. The candidate changes only the
+fast-task declaration, removing title generation; the route function AST remains identical.
+It preserves the main model for titles and retains compression, runtime credential/API-mode
+forwarding, unchanged input configuration and the tested fallback behavior. This candidate
+changes the automatic policy; it is not an implemented user-selectable override.
+
+The test supplies fake fast-model values. It does not establish what a real catalog or provider
+profile returns, whether a UI choice reaches this function, or what explicit per-task model
+overrides do. It cannot establish malformed title output, JSON-schema compliance, model quality,
+latency or cost. Keeping the main model may have a latency/cost tradeoff, which is unmeasured.
+
+The local run `runs/diagnostic-component-v5` passed all 28 title-routing controls and retained
+all earlier checks in about 5.9 seconds total. Exact run artifacts are preserved under
+`results/research/diagnostic-component-v5/`, with Git newline conversion disabled to preserve
+their hash bindings. The resulting counts are two component behavior reproductions, three
+component wiring checks, one unimplemented reproduction, and zero full-application reproductions.
+All remain exploratory and ineligible for training.
+
+## Python 3.13 dependency case: evidence audit, not reproduction
+
+Case `infiniflow/ragflow#18132` links to [issue 18107](https://github.com/infiniflow/ragflow/issues/18107).
+Its pinned project requires Python `>=3.13,<3.14` and `editdistance==0.8.1`. The
+[release metadata](https://pypi.org/project/editdistance/0.8.1/) inspected on 2026-12-01 declares
+Python `>=3.8` and includes a source distribution. The offline audit finds no compatible
+non-yanked wheel for standard CPython 3.13 on Windows x86, x86-64 or ARM64. Python 3.12 has
+Windows x86/x86-64 wheels, but that interpreter violates this pinned project's requirement.
+
+The report's two screenshots show a failed source build through Poetry/PDM, including
+Cythonization and a backend exception. They do not show the decisive compiler diagnostic
+or the complete build environment. The license-metadata warning visible in the first image
+does not by itself establish the failure cause. Missing wheels can explain taking a source-build
+path, but do not establish that the source is incompatible with Python 3.13. The local build
+failure has not been reproduced, so this case remains `not_implemented` in the component runner.
+
+The frozen metadata, pinned project file, screenshots, download hashes and audit output are in
+`results/research/diagnostic-dependency-audit-v1/`. To reproduce the metadata audit locally:
+
+```powershell
+.venv/Scripts/python.exe scripts/diagnostic_dependency_audit.py --metadata results/research/diagnostic-dependency-audit-v1/release.json --out runs/dependency-audit-new
+```
+
+The script reads the cached pinned Git snapshot and uses the installed
+[packaging tag APIs](https://packaging.pypa.io/en/stable/tags.html), recording their version.
+It considers stable ABI and universal wheels as well as exact interpreter tags, excludes
+yanked artifacts and incompatible `Requires-Python` values, and never installs or builds code.
+It does not model Conda channels, custom indexes, debug/free-threaded Python or historical index
+completeness. The PyPI fetch did not download package archives or wheels.
+
+A controlled Windows build with pinned build dependencies, compiler version and complete logs
+is still needed to distinguish a missing toolchain from a build-tool or CPython compatibility
+failure. Neither downgrading the project interpreter nor changing the dependency pin is a
+validated repair here. `build_success` remains null and `root_cause_verified` remains false.

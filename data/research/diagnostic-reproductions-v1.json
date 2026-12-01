@@ -42,6 +42,16 @@
       ],
       "verifier": "ragflow-manual-dispatch-v1",
       "scope": "Actual extracted chunk and Docx call with intercepted Document/PDF boundaries. Header-only byte fixtures, filename-case and unsupported-suffix controls, locally authored DOCX-only dispatch. No valid document parsing, python-docx exception, OCR or full application."
+    },
+    "NousResearch/hermes-agent#83636": {
+      "base_commit": "9da6d455c9e1f2bf74bb9f47766ee9fc52e17bfb",
+      "script": "data/research/probes/hermes_title_controls.py",
+      "script_sha256": "0527aea0fc41bc2fae738e32046bb41af6effadf258a2c5383bc1d83b9b2ed12",
+      "source_paths": [
+        "agent/auxiliary_client.py"
+      ],
+      "verifier": "hermes-title-routing-v1",
+      "scope": "Actual extracted auto-route and fast-task membership with local provider lookup/resolution/fallback doubles. Main-model title candidate, neighboring compression and declared fallback controls. No catalog, provider defaults, UI, inference, title quality or latency measurements."
     }
   }
 }
