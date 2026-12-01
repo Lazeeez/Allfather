@@ -2,6 +2,8 @@ import type { RankStage, RepoInfo, WireHit } from "../worker/protocol.ts";
 
 export const INVESTIGATION_SCHEMA = "allfather-investigation-v1";
 export const MAX_CANDIDATES = 20;
+// Fits every bounded field, including JSON escapes and multilingual notes.
+export const MAX_INVESTIGATION_BYTES = 2_000_000;
 export type EvidenceStatus = "unreviewed" | "supports" | "contradicts" | "inconclusive";
 export interface Candidate {
   id: string; path: string; line: number; qualname: string;
@@ -37,12 +39,13 @@ function path(value: unknown): value is string {
   return text(value, 1000) && !!value && !value.startsWith("/") && !/[\\\u0000-\u001f]/.test(value) && !value.split("/").some(p => p === ".." || p === "." || !p);
 }
 export function parseInvestigation(raw: string): Investigation {
-  if (raw.length > 200000) throw new Error("Investigation file is too large.");
+  if (raw.length > MAX_INVESTIGATION_BYTES || new TextEncoder().encode(raw).byteLength > MAX_INVESTIGATION_BYTES) throw new Error("Investigation file is too large.");
   const d = JSON.parse(raw) as Investigation;
   if (!d || d.schema !== INVESTIGATION_SCHEMA || !text(d.repo, 200) || !/^[\w.-]+\/[\w.-]+$/.test(d.repo)
     || d.repo.split("/").some(p => p === "." || p === "..") || !text(d.reference, 200) || !d.reference
     || !text(d.snapshot, 200) || !d.snapshot || !(d.scope === null || path(d.scope)) || !text(d.issue, 10000)
     || !Array.isArray(d.candidates) || d.candidates.length > MAX_CANDIDATES) throw new Error("Invalid investigation file.");
+  if (/^commit:[0-9a-f]{40}$/i.test(d.snapshot) && d.reference.toLowerCase() !== d.snapshot.slice(7).toLowerCase()) throw new Error("Investigation source reference does not match its commit snapshot.");
   const seen = new Set<string>();
   for (const c of d.candidates) {
     if (!c || !text(c.id, 2000) || !c.id || seen.has(c.id) || !path(c.path) || !text(c.qualname, 1000)

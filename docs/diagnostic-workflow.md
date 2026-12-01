@@ -23,6 +23,8 @@ folder scope, issue, candidate locations, selection rank/stage and user notes. T
 text and ranking scores. Imports are bounded, schema-validated and accepted only for the same
 repository snapshot and scope. Import does not overwrite an existing notebook silently or
 automatically enable persistence. Imported text is rendered as text, never executed.
+The shared import bound is 2,000,000 UTF-8 bytes, accommodating full multilingual notebooks
+and JSON-escaped notes. A known commit snapshot must agree with its source-link reference.
 
 The existing browser loader uses both `commit:<hash>` identities and Git tree/content hashes.
 They are not interchangeable. Known commit hashes now pin source links; tree/content identities
@@ -33,10 +35,12 @@ The notebook never passes notes to ranking, analytics, teacher generation or the
 The existing search report can still be sent when the user explicitly enables the GPU reranker;
 notebook notes are a separate local state. See the updated in-product privacy page.
 
-Validation: 110 Vitest tests, the production build, the Chromium regression suite, and the new
+Initial validation: 110 Vitest tests, the production build, the Chromium regression suite, and the new
 notebook workflow/narrow-layout checks in Chromium, Firefox and WebKit. The notebook was also
 visually inspected at 390 px width. External GPU mock tests use CI's ordinary preview server;
 production CSP intentionally blocks their fake external domain.
+The import-bound and commit-reference fixes pass 113 Vitest tests, the production build and
+both notebook Chromium workflows; earlier Firefox/WebKit checks were not repeated for these fixes.
 
 ## Public source context
 
@@ -276,9 +280,50 @@ without importing or executing that repository's code, returning the expected `p
 category in about 1.1 seconds. This is a runner check, not a teacher-generated diagnostic or
 an additional natural-bug reproduction. No teacher proposals have been executed at this stage.
 
+### Coverage, cost and offline replay
+
+After preparing or collecting an action plan, evaluate it against the same original package,
+returned teacher archive and exact review file. For job `7450291`, once its return archive is
+available and reviewed:
+
+```powershell
+.venv/Scripts/python.exe scripts/diagnostic_evaluate.py --package runs/diagnostic-package-check-v2/diagnostic-pace-v2 --archive runs/teacher-7450291-return.tar.gz --reviews runs/teacher-7450291-review/reviews-decisions.jsonl --collection runs/actions-7450291-v1 --out runs/evaluation-7450291-v1 --budgets 1 5 20 60
+```
+
+This runs locally without Docker, a GPU or inference. It re-audits teacher evidence, rebuilds
+the reviewed action plan and verifies recorded script/source/image identities, output
+categories, timing, order and summary counts. It checks internal artifact consistency;
+it does not authenticate the machine or person who produced the records. Use a fresh output
+directory. The output is `evaluation.json` plus a per-case `cases.csv`.
+
+All original cases remain in coverage denominators, including invalid proposals. Missing
+actions remain visible, and ratios with no observations are null. Preparation, generation,
+collection and per-action costs are separated; overlapping collection and action costs must
+not be added. Missing invocation timing is unknown, not zero. Interrupted work can leave
+unmeasured cost. None of these offline costs measures consumer browser latency.
+
+Replay compares cheapest-first, Gini and one seeded random ordering on the same approved
+pool, using uniform tentative priors. Selection sees only predictions and estimated costs;
+recorded outcomes and measured costs become visible after selection. Missing or previously
+late observations censor replay. Outputs arriving after the replay budget cannot eliminate
+hypotheses. Execution failures consume recorded time without updating beliefs. An unexpected
+category stops replay with a request for new hypotheses.
+
+A separate post-hoc intersection checks whether all recorded predicted categories agree on
+any hypothesis. It can expose contradictions even when a policy stopped early with one
+hypothesis remaining. It is never supplied to the selector. A surviving hypothesis is not a
+validated diagnosis. `diagnosis_accuracy` and `repair_success` remain null, and all artifacts
+remain ineligible for training. Reusing one cached observation and cost per action does not
+measure latency variability, stateful interactions, selection overhead or online performance.
+The seeded random replay is a descriptive baseline, not a statistical comparison.
+
+Applying this workflow to the failed first pilot (`7445063`) retains all six cases, reports
+proposal coverage `0/6`, and leaves accuracy undefined. It supplies no evidence for policy
+quality or a benefit from training.
+
 ## Next gates
 
-1. Run the separate revised-prompt pilot after the first six-case run produced no valid proposals.
+1. Audit the return of revised-prompt PACE job `7450291`; its submitted package stays frozen.
 2. Review generated hypotheses and scripts, then execute approved diagnostic alternatives with
    the existing bounded repository runner. Keep unexpected outcomes and environment failures.
 3. Validate action-pool coverage and measured headroom before training. Two component

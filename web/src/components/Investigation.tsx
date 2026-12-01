@@ -1,7 +1,7 @@
 import { forwardRef } from "preact/compat";
 import { useImperativeHandle, useRef, useState } from "preact/hooks";
 import type { RankStage, RepoInfo, WireHit } from "../worker/protocol.ts";
-import { addCandidate, candidateUrl, createInvestigation, investigationKey, parseInvestigation, persistInvestigation, pinnedReference, readInvestigation, sameSnapshot,
+import { addCandidate, candidateUrl, createInvestigation, investigationKey, MAX_INVESTIGATION_BYTES, parseInvestigation, persistInvestigation, pinnedReference, readInvestigation, sameSnapshot,
   type Candidate, type EvidenceStatus, type Investigation as Notebook } from "../lib/investigation.ts";
 
 export interface InvestigationHandle { add(hit: WireHit, rank: number, stage: RankStage, issue: string): void }
@@ -51,7 +51,7 @@ export const Investigation = forwardRef<InvestigationHandle, { info: RepoInfo }>
   async function importFile(selected: File | undefined) {
     if (!selected) return;
     try {
-      if (selected.size > 200000) throw new Error("Investigation file is too large.");
+      if (selected.size > MAX_INVESTIGATION_BYTES) throw new Error("Investigation file is too large.");
       const next = parseInvestigation(await selected.text());
       if (!sameSnapshot(next, info)) throw new Error("Load the same repository snapshot and folder before importing these notes.");
       if (current.current?.candidates.length || current.current?.issue) throw new Error("Export and clear the current investigation before importing another.");

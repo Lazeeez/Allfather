@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { addCandidate, candidateUrl, createInvestigation, investigationKey, MAX_CANDIDATES, parseInvestigation, persistInvestigation, readInvestigation, sameSnapshot, sourceReference } from "../src/lib/investigation.ts";
+import { addCandidate, candidateUrl, createInvestigation, investigationKey, MAX_CANDIDATES, MAX_INVESTIGATION_BYTES, parseInvestigation, persistInvestigation, readInvestigation, sameSnapshot, sourceReference } from "../src/lib/investigation.ts";
 import type { RepoInfo, WireHit } from "../src/worker/protocol.ts";
 
 const info: RepoInfo = { repo: "owner/project", branch: "main", scope: null, via: "archive", sha: "commit:" + "a".repeat(40), files: 1, units: 1, notes: [], fromCache: false, timings: { loadMs: 1, indexMs: 1 } };
@@ -37,9 +37,31 @@ describe("local investigations", () => {
   });
   it("rejects oversized, duplicate and invalid candidates", () => {
     const doc = addCandidate(createInvestigation(info), hit, 1, "instant");
-    expect(() => parseInvestigation("x".repeat(200001))).toThrow(/large/);
+    expect(() => parseInvestigation("x".repeat(MAX_INVESTIGATION_BYTES + 1))).toThrow(/large/);
+    expect(() => parseInvestigation("界".repeat(Math.ceil(MAX_INVESTIGATION_BYTES / 3)))).toThrow(/large/);
     expect(() => parseInvestigation(JSON.stringify({ ...doc, candidates: [...doc.candidates, ...doc.candidates] }))).toThrow();
     expect(() => parseInvestigation(JSON.stringify({ ...doc, candidates: [{ ...doc.candidates[0], status: "confirmed-cause" }] }))).toThrow();
+  });
+  it.each(["界", "\ud800"])("round trips full notebooks with multilingual or escaped notes: %s", character => {
+    let doc = createInvestigation(info, character.repeat(10000));
+    for (let i = 0; i < MAX_CANDIDATES; i++) {
+      doc = addCandidate(doc, { ...hit, id: String(i) }, 1, "instant");
+      doc.candidates[i].check = character.repeat(2000);
+      doc.candidates[i].outcome = character.repeat(4000);
+    }
+    const exported = JSON.stringify(doc, null, 2) + "\n";
+    expect(new TextEncoder().encode(exported).byteLength).toBeGreaterThan(200000);
+    expect(new TextEncoder().encode(exported).byteLength).toBeLessThan(MAX_INVESTIGATION_BYTES);
+    expect(parseInvestigation(exported)).toEqual(doc);
+  });
+  it("rejects commit links that disagree with the imported snapshot", () => {
+    const doc = createInvestigation(info);
+    for (const reference of ["main", "b".repeat(40)]) {
+      expect(() => parseInvestigation(JSON.stringify({ ...doc, reference }))).toThrow(/commit snapshot/);
+    }
+    expect(parseInvestigation(JSON.stringify({ ...doc, reference: "A".repeat(40) })).snapshot).toBe(info.sha);
+    const tree = createInvestigation({ ...info, sha: "b".repeat(40) });
+    expect(parseInvestigation(JSON.stringify(tree)).reference).toBe("main");
   });
   it("handles unavailable storage without silently reporting success", () => {
     vi.stubGlobal("localStorage", { getItem() { throw new Error(); }, setItem() { throw new Error(); }, removeItem() { throw new Error(); } });
