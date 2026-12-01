@@ -1,0 +1,38 @@
+{
+  "return_sha256": "70aa7b1db1b983a415e187be2438acc21e9834549687ec1ce6092f9ba33bb2b4",
+  "input_package_sha256": "d6b8dd02a1a60c3badb4db8fc90fc8e107313e7fb9decde5fe7b4da442a6d8e5",
+  "source_commit": "5f9eda83ce28c3a35345d1e51e821218a97808ef",
+  "execution_manifest_sha256": "1eefd0ea1568f91fa1f6f153c357a66aecf4c4711c8dbbdbb79e96e4eb6d8abc",
+  "artifact_sha256": {
+    "download.json": "69ba43f89b38350473b3c41c94ab211cfcafac5eb5a839398f4b9d9b5fdba883",
+    "generations.execution.json": "1eefd0ea1568f91fa1f6f153c357a66aecf4c4711c8dbbdbb79e96e4eb6d8abc",
+    "generations.jsonl": "93cb0cf52b2d6c135fa4e5722062843b760bfd38689c24d8bc2692696ae56fd2",
+    "summary.json": "4420abdeb41bd12064521ab954c5e29ba2bbea65600609a4eb975893f007f7d1",
+    "setup-1796138252477043825.json": "a8214499b6405afcde104a2d13f81eb7091b9ebe4e3bcab14805f722b6d006c6",
+    "job.json": "7c24e0ffeb0b620d22dd245e20ae23cb4d5ee817ed98765329458c265040af09"
+  },
+  "publisher_weight_hashes_match": true,
+  "publisher_metadata_scope": "Comparison with the retained publisher metadata from the 7445063 audit at the same pinned revision; no new download or independent execution attestation.",
+  "review_counts": {
+    "reject": 6
+  },
+  "reviewer_kind": "assistant",
+  "training_eligible": false,
+  "review_script_sha256": "77e0e6b4420006e25143ec914471ea0edfafba247351460de9b066e4c4744722",
+  "review_and_analysis_sha256": {
+    "audit.json": "1694f5832a48441d54a13eb57a43af046901220a04d940ee03bf3aa656918cba",
+    "input-package.tar.gz": "d6b8dd02a1a60c3badb4db8fc90fc8e107313e7fb9decde5fe7b4da442a6d8e5",
+    "publisher-weights.json": "64ee64ab12f6a55391a2d4dd8a1658fc22f06122c225808a2803541ce8b29703",
+    "reviews-decisions.jsonl": "ad71c9e87a0f547569f857fbfe84904d36a2ac12991bf42025ea87cf11b2520a",
+    "slurm-7457999.log": "0557ad2d294ec140dfdc1b52d6889afb813bc0f9ad4bd3e896b706ece997a466",
+    "teacher-7457999-return.tar.gz": "70aa7b1db1b983a415e187be2438acc21e9834549687ec1ce6092f9ba33bb2b4",
+    "teacher-7457999-return.tar.gz.sha256": "2b38ca540655274f65306775bfad7b93d07a6c8673f662caefcbdba37289360a",
+    "collection/action-plan.json": "973139a258aced663f7da943298b16a444349e621e5c0251d90e1625ba8e18be",
+    "collection/invocation-1796139076412586900.json": "5d1447959bf1ee2a5342f6328e14e7f0d29cdf5f7b370aacb93101ded06e76c3",
+    "collection/observations.execution.json": "dc4621f8995ffedaf07d787b161c9eb843538dff9708790a5e82d13d8a402d8c",
+    "collection/observations.jsonl": "ad60572c0f68b59c59f0d4f8c48e0a4202aaa878adbfdce5be34f61201e701b7",
+    "collection/summary.json": "ebd0cb23092299b8d5ba4887e57f3f6acd26b4198d2ec45959917f38fd319929",
+    "evaluation/cases.csv": "bc979eeb4f97820517697b774fddbd8567b007b5fb63518a926ccb8d47d1b5e9",
+    "evaluation/evaluation.json": "c36eff8ebeb422c8fbb82d6c7f77888f045c45500be6e171a5f038e1ed82d81d"
+  }
+}

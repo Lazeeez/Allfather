@@ -7,6 +7,7 @@ Integrity is relative to the locally retained package, not proof of remote execu
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import html
 import json
@@ -74,6 +75,33 @@ def verify_package(package: Path) -> dict:
     return {"sha256": digest(read(package / "FILES.sha256")), "files": entries}
 
 
+def script_findings(action: dict) -> list[str]:
+    """Conservative review warnings, separate from the frozen proposal contract.
+
+    No execution or repair. Absence of these warnings is not execution approval.
+    """
+    tree = ast.parse(action["script"])
+    literals = []
+    for node in tree.body:
+        if not isinstance(node, ast.Expr):
+            return []
+        try:
+            literals.append(ast.literal_eval(node.value))
+        except (ValueError, TypeError):
+            return []
+    if not literals:
+        return ["empty_script_no_output"]
+    findings = ["literal_only_no_output"]
+    for value in literals:
+        if isinstance(value, dict) and isinstance(value.get("observation"), str):
+            observation = value["observation"]
+            if observation not in action["predictions"].values():
+                findings.append("literal_observation_not_predicted")
+            if observation.lstrip().startswith(("import ", "from ")):
+                findings.append("program_text_inside_literal_observation")
+    return sorted(set(findings))
+
+
 def action_pool(response: dict) -> dict:
     hypotheses, actions = response["hypotheses"], response["actions"]
     signatures = {}
@@ -89,6 +117,7 @@ def action_pool(response: dict) -> dict:
         ],
         "indistinguishable_hypotheses": [ids for ids in signatures.values() if len(ids) > 1],
         "identical_script_groups": [ids for ids in script_groups.values() if len(ids) > 1],
+        "script_findings": {a["id"]: script_findings(a) for a in actions},
         "scope": "Properties of tentative prediction tables and script text, not observed diagnostic utility.",
     }
 

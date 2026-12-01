@@ -165,6 +165,31 @@ def test_review_keeps_partial_and_failed_cases(returned):
     assert not report["complete"]
 
 
+@pytest.mark.parametrize(
+    "script,flags",
+    [
+        (
+            '{"observation": "atomic"}',
+            ["literal_observation_not_predicted", "literal_only_no_output"],
+        ),
+        (
+            '{"observation": "import json\\nprint(42)"}',
+            [
+                "literal_observation_not_predicted",
+                "literal_only_no_output",
+                "program_text_inside_literal_observation",
+            ],
+        ),
+        ('{"observation": "expected"}', ["literal_only_no_output"]),
+        ("", ["empty_script_no_output"]),
+        ('import json\nprint(json.dumps({"observation": "expected"}))', []),
+        ('{"observation": dangerous_call()}', []),
+    ],
+)
+def test_review_flags_inert_literals_without_executing_or_claiming_other_code_safe(script, flags):
+    assert review.script_findings({"script": script, "predictions": {"h1": "expected"}}) == flags
+
+
 def test_review_handles_failure_before_generation(returned):
     package, run, *_ = returned
     (run / "generations.execution.json").unlink()

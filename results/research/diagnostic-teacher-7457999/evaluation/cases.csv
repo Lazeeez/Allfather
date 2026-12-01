@@ -1,0 +1,7 @@
+id,teacher_status,proposed_actions,approved_actions,recorded_actions,docker_attempts,unrecorded_actions
+infiniflow/ragflow#18649,invalid_proposal,0,0,0,0,0
+immich-app/immich#31143,ok,2,0,2,0,0
+infiniflow/ragflow#18132,ok,2,0,2,0,0
+NousResearch/hermes-agent#83636,invalid_proposal,0,0,0,0,0
+NousResearch/hermes-agent#80465,invalid_proposal,0,0,0,0,0
+immich-app/immich#31075,ok,2,0,2,0,0

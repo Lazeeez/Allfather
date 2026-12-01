@@ -164,6 +164,12 @@ proposals. Its [audit and failure analysis](diagnostic-teacher-7445063.md) retai
 evidence and explain the revised prompt. The user runs cluster commands manually. No policy
 training or teacher-generated diagnostic execution has occurred.
 
+The revised-prompt v3 run, job 7457999, completed all six generations and passed the storage
+handoff. Three responses passed the original schema, but assistant review rejected all six
+candidate actions: their exact scripts are inert dictionary expressions. The
+[audit and review](diagnostic-teacher-7457999.md) preserve the original 3/6 contract result,
+zero approved actions and all raw evidence. No teacher-generated script was executed.
+
 ### Manual PACE pilot prepared on 2026-12-01
 
 The user reported PyTorch 2.14.0+cu130, Transformers 5.17.0, huggingface-hub 1.33.0
@@ -382,8 +388,10 @@ quality or a benefit from training.
 
 ## Next gates
 
-1. Audit the return of revised-prompt PACE job `7450291`; its submitted package stays frozen.
-2. Review generated hypotheses and scripts, then execute approved diagnostic alternatives with
+1. Repair the proposal-to-executable-action interface and verify it with local fixtures before
+   another separately frozen teacher experiment. Job 7450291 hit scratch quota; the storage-fixed
+   7457999 run was audited and produced no approved actions.
+2. Review future hypotheses and scripts, then execute only approved diagnostic alternatives with
    the existing bounded repository runner. Keep unexpected outcomes and environment failures.
 3. Validate action-pool coverage and measured headroom before training. The two component
    behavior reproductions and three wiring checks do not supply independently verified natural-bug labels.
