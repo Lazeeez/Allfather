@@ -15,6 +15,14 @@ def propose(snapshot: Snapshot, issue: str, paths: list[str], *, limit: int = 8)
         raise ValueError("source planning supports 1–32 actions over at most six files")
     started = time.perf_counter()
     actions, failures, read_bytes = [], [], 0
+    # A module filename such as plugins/x/__init__.py is not a mention of every
+    # constructor named __init__. Keep explicit standalone method names intact.
+    symbol_text = re.sub(r"(?:[\w.-]+/)*[\w.-]+\.(?:py|js|jsx|ts|tsx|go|rs|java)\b", " ", issue)
+    mentioned = set(re.findall(r"\b[A-Za-z_]\w*\b", symbol_text))
+    explicit = set(re.findall(r"`([A-Za-z_]\w*)`", symbol_text))
+    distinctive = {
+        name for name in mentioned if len(name) >= 4 and ("_" in name or name.isupper())
+    } | explicit
     for path in paths:
         try:
             raw = snapshot.read(path)
@@ -22,7 +30,7 @@ def propose(snapshot: Snapshot, issue: str, paths: list[str], *, limit: int = 8)
             if b"\0" in raw:
                 raise SnapshotError("binary source is unsupported")
             source = raw.decode("utf-8")
-            lines = source.splitlines()
+            lines = source.splitlines(keepends=True)
             anchors = []
             quoted = [
                 line.strip()
@@ -44,10 +52,15 @@ def propose(snapshot: Snapshot, issue: str, paths: list[str], *, limit: int = 8)
             if path.endswith(".py"):
                 try:
                     for node in ast.walk(ast.parse(source)):
-                        if isinstance(
-                            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-                        ) and re.search(r"(?<!\w)" + re.escape(node.name) + r"(?!\w)", issue):
+                        if (
+                            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                            and node.name in mentioned
+                        ):
                             anchors.append((1, node.lineno, "report names " + node.name))
+                        elif isinstance(node, (ast.Name, ast.Attribute)):
+                            name = node.id if isinstance(node, ast.Name) else node.attr
+                            if name in distinctive:
+                                anchors.append((1, node.lineno, "report identifier " + name))
                 except (SyntaxError, ValueError, RecursionError):
                     failures.append({"path": path, "status": "structure_unavailable"})
             anchors.append((2, 1, "file overview"))
@@ -58,7 +71,15 @@ def propose(snapshot: Snapshot, issue: str, paths: list[str], *, limit: int = 8)
                     )
                     continue
                 start = max(1, line - 8)
+                while start < line and sum(len(s) for s in lines[start - 1 : line]) > 6000:
+                    start += 1
                 end = min(max(1, len(lines)), start + 59)
+                chars, covered_end = 0, start - 1
+                for index in range(start - 1, min(end, len(lines))):
+                    chars += len(lines[index])
+                    if chars > 6000:
+                        break
+                    covered_end = index + 1
                 actions.append(
                     {
                         "kind": "read_span",
@@ -68,19 +89,29 @@ def propose(snapshot: Snapshot, issue: str, paths: list[str], *, limit: int = 8)
                         "max_chars": 6000,
                         "reason": reason,
                         "priority": priority,
+                        "anchor_line": line,
+                        "covered_end": covered_end,
                     }
                 )
         except (SnapshotError, OSError, UnicodeError) as error:
             failures.append({"path": path, "status": "source_unavailable", "detail": str(error)})
-    selected, seen = [], set()
+    selected, seen, covered = [], set(), {}
     for action in sorted(actions, key=lambda a: (a["priority"], a["path"], a["start_line"])):
         key = (action["path"], action["start_line"], action["max_lines"])
         if key in seen:
             continue
         seen.add(key)
+        # Preserve a new anchor even inside an overlapping window, but avoid
+        # repeatedly spending the budget on anchors whose lines are already shown.
+        if any(
+            start <= action["anchor_line"] <= end for start, end in covered.get(action["path"], [])
+        ):
+            continue
+        covered.setdefault(action["path"], []).append((action["start_line"], action["covered_end"]))
         identity = hashlib.sha256(f"{snapshot.commit}:{key}".encode()).hexdigest()[:16]
         selected.append(
-            {k: v for k, v in action.items() if k != "priority"} | {"id": "source-" + identity}
+            {k: v for k, v in action.items() if k not in {"priority", "anchor_line", "covered_end"}}
+            | {"id": "source-" + identity}
         )
         if len(selected) == limit:
             break

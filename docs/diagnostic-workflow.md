@@ -44,6 +44,28 @@ both notebook Chromium workflows; earlier Firefox/WebKit checks were not repeate
 
 ## Public source context
 
+The current planner excludes module filenames from symbol matching: a report mentioning
+`plugins/provider/__init__.py` must not select every unrelated constructor. It also follows
+distinctive report identifiers to their Python name/attribute references, including constants
+such as `_FAST_MODEL_TASKS`. After prioritizing quoted code and source locations, it skips
+anchors already fully visible in selected windows. Character truncation does not count as
+coverage; leading context is shortened when necessary to reach an anchor within 6,000 characters.
+An individual source line longer than that bound can still be truncated. No reference labels,
+private reproduction controls or execution outcomes enter planning.
+
+The separate local run `runs/diagnostic-context-v5` retains the same six issue texts and commits
+as the submitted teacher context, collecting all cases in about 8.6 seconds. Its 33 windows
+contain 73,946 displayed characters, versus 42 windows and 85,681 characters before this fix.
+These are repeated-window character counts, not unique-source coverage or model token counts.
+For the Hermes title case, the old eight windows all targeted constructors; the new context
+includes the actual `_FAST_MODEL_TASKS` routing condition. Evidence, manifests and a descriptive
+comparison are preserved in `results/research/diagnostic-context-v5/`.
+
+This corrects an observed planning defect, not a measured teacher-quality or latency improvement.
+The heuristic can still miss dependencies, truncate functions, and over-prioritize hints in the
+report. It has only been inspected on exposed exploratory cases. Job `7450291` continues using
+its original frozen inputs; no replacement teacher task or new GPU job has been submitted.
+
 ```powershell
 .venv/Scripts/python.exe scripts/diagnostic_context.py --out runs/context-new --plan-only
 .venv/Scripts/python.exe scripts/diagnostic_context.py --out runs/context-new

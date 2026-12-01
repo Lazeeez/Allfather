@@ -1,0 +1,13 @@
+{
+  "schema": "diagnostic-context-summary-v1",
+  "scope": "Exposed exploratory issues; source evidence only, no hypotheses or natural-bug training labels.",
+  "execution_manifest_sha256": "27f6ea52c4e71b41547be8440ef306f0ec9c8d781ae1b5ad5b7c6fb208f88a5c",
+  "contexts_sha256": "97505f87aceb8740b43be2ed1557bdf50fc7f446ca396386ab8d2de2245fdc97",
+  "cases": 6,
+  "statuses": {
+    "collected": 6
+  },
+  "source_actions": 33,
+  "seconds": 8.574692700291052,
+  "training_eligible": false
+}

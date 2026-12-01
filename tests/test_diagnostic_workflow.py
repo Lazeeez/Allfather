@@ -59,6 +59,78 @@ def test_planning_keeps_invalid_syntax_missing_files_and_out_of_range_anchors_vi
     assert observe(snapshot, plan["actions"][0])["status"] == "ok"
 
 
+def test_source_planner_does_not_confuse_module_paths_with_constructor_mentions():
+    constructors = "\n".join(
+        f"class C{i}:\n    def __init__(self): pass\n" + "# padding\n" * 70 for i in range(10)
+    )
+    source = (
+        constructors
+        + '_FAST_TASKS = {"title"}\n'
+        + "# padding\n" * 70
+        + 'if task in _FAST_TASKS:\n    model = "fast"\n'
+    )
+    snapshot = MemorySnapshot({"router.py": source})
+    plan = propose(
+        snapshot,
+        "router.py uses `_FAST_TASKS`; plugin/providers/__init__.py supplies a default.",
+        ["router.py"],
+        limit=3,
+    )
+    assert not any(a["reason"] == "report names __init__" for a in plan["actions"])
+    evidence = "\n".join(observe(snapshot, a)["evidence"]["text"] for a in plan["actions"])
+    assert '_FAST_TASKS = {"title"}' in evidence and "if task in _FAST_TASKS:" in evidence
+    explicit = propose(snapshot, "The __init__ method fails in router.py", ["router.py"], limit=1)
+    assert explicit["actions"][0]["reason"] == "report names __init__"
+
+
+def test_source_planner_spends_windows_on_uncovered_report_anchors():
+    source = (
+        "def first():\n    pass\ndef second():\n    pass\n"
+        + "# padding\n" * 100
+        + "def distant():\n    pass\n"
+    )
+    snapshot = MemorySnapshot({"code.py": source})
+    plan = propose(snapshot, "first second distant in code.py", ["code.py"], limit=2)
+    evidence = "\n".join(observe(snapshot, a)["evidence"]["text"] for a in plan["actions"])
+    assert len(plan["actions"]) == 2
+    assert "def first" in evidence and "def second" in evidence and "def distant" in evidence
+
+
+def test_source_planner_does_not_treat_character_truncation_as_visible_evidence():
+    source = (
+        "def first(): pass\n"
+        + "# padding\n" * 35
+        + "#"
+        + "x" * 7000
+        + "\n"
+        + "# padding\n" * 3
+        + "def distant(): pass\n"
+    )
+    snapshot = MemorySnapshot({"code.py": source})
+    plan = propose(snapshot, "first and distant in code.py", ["code.py"], limit=2)
+    assert len(plan["actions"]) == 2
+    evidence = [observe(snapshot, a)["evidence"]["text"] for a in plan["actions"]]
+    assert "def distant" not in evidence[0]
+    assert "def distant" in evidence[1]
+    assert all(len(text) <= 6000 for text in evidence)
+
+
+def test_source_planner_retains_empty_file_overviews():
+    snapshot = MemorySnapshot({"empty.py": ""})
+    plan = propose(snapshot, "empty.py", ["empty.py"])
+    assert len(plan["actions"]) == 1 and not plan["failures"]
+    assert observe(snapshot, plan["actions"][0])["evidence"]["text"] == ""
+
+
+def test_source_planner_finds_distinctive_attribute_references_without_matching_generic_prose():
+    snapshot = MemorySnapshot(
+        {"code.py": "# padding\n" * 100 + "value = profile.default_aux_model\nmodel = value\n"}
+    )
+    plan = propose(snapshot, "The model uses default_aux_model in code.py", ["code.py"], limit=1)
+    assert plan["actions"][0]["reason"] == "report identifier default_aux_model"
+    assert "profile.default_aux_model" in observe(snapshot, plan["actions"][0])["evidence"]["text"]
+
+
 def test_public_context_does_not_read_private_probe_fields(monkeypatch, tmp_path):
     snapshot = MemorySnapshot({"main.py": "def load():\n    return 1\n"})
     monkeypatch.setattr(diagnostic_context, "Snapshot", lambda *a: snapshot)
