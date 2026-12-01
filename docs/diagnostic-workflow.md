@@ -179,9 +179,53 @@ Return the entire output directory and Slurm log even if no `summary.json` was p
 Only a fully valid six-case batch proceeds automatically to proposal ingestion; the resulting
 proposals still require review and are not training labels.
 
+### Package and return verification
+
+The original v1 package remains frozen while its manually submitted job runs. Future
+packages can be produced from committed code with:
+
+```powershell
+.venv/Scripts/python.exe scripts/diagnostic_package.py --contexts runs/diagnostic-context-v2 --out runs/diagnostic-pace-v2.tar.gz
+```
+
+This packages Git `HEAD`, not uncommitted source edits. It verifies that tasks match the
+public contexts and current prompt, records the source commit, and refuses to overwrite
+an existing archive or checksum. Both checksum files are written with LF on Windows as well
+as Linux. The original v1 sidecar had CRLF, which caused Linux `sha256sum` to treat the carriage
+return as part of the filename; only that sidecar needed correction. Its archive was unchanged.
+The new packager has a regression test for that failure and produces deterministic archives
+for identical files and package names.
+
+Keep the original package locally. Audit a returned run against that retained copy, not the
+current working tree and not source metadata supplied only by the returned archive:
+
+```powershell
+.venv/Scripts/python.exe scripts/diagnostic_review.py --package runs/diagnostic-package-check/diagnostic-pace-v1 --archive runs/teacher-JOBID-return.tar.gz --out runs/teacher-JOBID-review
+```
+
+`--run PATH/TO/teacher-JOBID` also accepts an already extracted directory. The archive form
+accepts only the expected metadata, one job's output directory and log; it rejects links,
+special files, traversal, duplicate entries, mixed jobs and oversized contents. Extraction
+uses a temporary directory. It never restores or executes packaged source or proposed scripts.
+
+The audit verifies original package checksums, task identities, frozen execution order,
+source hashes, pilot budgets, model asset hash consistency, raw completion/response agreement,
+summaries and optional response/proposal exports. Missing artifacts and unfinished cases stay
+visible, including failures before any generation. Hash consistency is not independent proof
+of remote execution or of the model files' contents after the temporary weights were removed.
+
+The output contains `audit.json`, an HTML review packet with escaped text and no JavaScript,
+and `reviews.jsonl` with pending decisions bound to context/response/script hashes. The packet
+shows public evidence, hypotheses, scripts, predicted categories and failures. It flags
+non-discriminating actions, hypotheses indistinguishable under every predicted action, and
+identical script bodies. These are static properties of tentative proposals, not measured
+headroom or diagnostic utility. All cases remain in the denominator. No proposal is approved
+or made training-eligible by preparing the packet. Review-decision ingestion and reviewed-action
+execution are separate follow-up steps.
+
 ## Next gates
 
-1. Restore PACE access, inspect the available model/runtime and run the frozen six-case teacher pilot.
+1. Retrieve and audit the frozen six-case teacher pilot the user has submitted manually on PACE.
 2. Review generated hypotheses and scripts, then execute approved diagnostic alternatives with
    the existing bounded repository runner. Keep unexpected outcomes and environment failures.
 3. Validate action-pool coverage and measured headroom before training. Two component
