@@ -111,7 +111,7 @@ def unpack_return(archive: Path, destination: Path, package: Path) -> Path:
                     jobs.add(directory_job.group(1))
             elif member.isfile():
                 match = re.fullmatch(
-                    r"runs/teacher-([0-9]+)/(download\.json|generations\.execution\.json|generations\.jsonl|summary\.json|responses\.jsonl|proposals\.jsonl|setup-[0-9]+\.json)",
+                    r"runs/teacher-([0-9]+)/(download\.json|generations\.execution\.json|generations\.jsonl|summary\.json|responses\.jsonl|proposals\.jsonl|setup-[0-9]+\.json|job\.json)",
                     member.name,
                 )
                 log = re.fullmatch(r"runs/logs/teacher-([0-9]+)\.log", member.name)
@@ -305,8 +305,22 @@ def audit(package: Path, run: Path) -> dict:
         if row and row["status"] == "ok":
             case["action_pool"] = action_pool(row["response"])
         cases.append(case)
+    job = document(run / "job.json") if (run / "job.json").exists() else None
+    if job is not None:
+        if (
+            job.get("schema") != "diagnostic-node-local-job-v1"
+            or not isinstance(job.get("job_id"), str)
+            or not job["job_id"].isdigit()
+            or run.name != "teacher-" + job["job_id"]
+            or type(job.get("exit_code")) is not int
+            or not 0 <= job["exit_code"] <= 255
+            or job.get("training_eligible") is not False
+        ):
+            fail("invalid node-local job record")
+        files["job.json"] = digest(read(run / "job.json"))
     return {
         "schema": "diagnostic-teacher-review-v1",
+        "job": job,
         "package_sha256": verified["sha256"],
         "source_commit": metadata["source_commit"],
         "artifact_sha256": files,

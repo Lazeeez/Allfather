@@ -171,8 +171,8 @@ and safetensors 0.8.0 in `~/scratch/Odin/.venv`, with L40S GPUs listed in `coc-g
 The checked model locations had no model configurations. Existing untracked adapters,
 research results and logs in that checkout must be preserved.
 
-`cluster/research/diagnostic-teacher-pilot.sbatch` is the dedicated first-run launcher.
-It uses that existing Python environment from a separate extracted code/input package.
+`cluster/research/diagnostic-teacher-pilot.sbatch` launches the node-local job orchestrator.
+It reads that existing Python environment and a separate extracted code/input package.
 It stages [Qwen2.5-Coder-7B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct)
 at revision `c03e6d358207e414f1eca0bb1891e29f1db0e242`, verified against the publisher's
 Hub metadata. This is a conservative pipeline baseline, not a selected final research teacher.
@@ -182,29 +182,66 @@ the model and bounded pilot context; actual memory and throughput remain unmeasu
 The staging helper requests an exact file list and revision with no authentication token,
 requires an allocated CUDA GPU and at least 25 GiB free under node-local `/tmp`, and records
 download success/failure, revision, bytes and elapsed time. All model/framework caches go
-to a unique temporary directory. The job removes that directory on ordinary exit or a handled
-termination signal; forced termination can prevent cleanup. No model files are downloaded
-to shared scratch. Model loading and inference then run with Hugging Face offline settings.
-Generated scripts are validated but never executed by this job.
+to a unique compute-node `/tmp` directory. Since the storage fix below, code, inputs, detailed
+logs, generation outputs and archive construction also live there. Model loading and inference
+run with Hugging Face offline settings. Generated scripts are validated but never executed.
 
-Submit from the extracted package, after checking its `FILES.sha256`:
+Job `7450291` failed with exit `1:0` after 4:30, with reported host MaxRSS 17,377,728 KiB.
+Its log shows successful model staging/loading followed by `Errno 122: Disk quota exceeded`
+at the generation-output write. The v2 launcher put model/cache data in `/tmp` but still wrote
+results to shared scratch. This is a storage failure, not evidence of model or proposal quality;
+the complete returned files have not yet been audited. The user reports a 300 GB scratch quota.
+
+All future large PACE work must use the allocated compute node's `/tmp`, including active
+results and checkpoints. The policy is also recorded in `cluster/AGENTS.md`. Existing scratch
+data is preserved. The new launcher verifies and copies only checksum-listed package inputs,
+not existing run directories, into node-local storage. It reserves 8 MiB plus checksum bytes
+in `~/diagnostic-results` using actual writes and `fsync` before downloading the model.
+A full persistent quota therefore stops at preflight. The final archive is capped at 8 MiB
+and contains only package metadata, job status, teacher evidence and the detailed log.
+No weights, framework caches or source checkout are returned.
+
+Completed or failed stages produce a return archive and checksum automatically. A 120-second
+early Slurm TERM signal permits child-process shutdown and partial-evidence export. Successful
+publication includes read-back hashing, then removes the owned `/tmp` workspace. If publication
+fails, the local workspace is retained and its location printed; availability after the
+allocation ends is not guaranteed. Reservation does not protect against filesystem outages,
+quota-policy changes, hard kills or node failure. Never treat an unsaved run as successful.
+`ALLFATHER_RESULTS_DIR` can select another explicitly chosen persistent small-output directory.
+
+Copy `diagnostic-pace-v3.tar.gz` and its checksum into `~/diagnostic-handoff/`, then submit:
 
 ```bash
-mkdir -p runs/logs
+cd ~/diagnostic-handoff
+sha256sum -c diagnostic-pace-v3.tar.gz.sha256
+test ! -e diagnostic-pace-v3
+tar -xzf diagnostic-pace-v3.tar.gz
+cd diagnostic-pace-v3
+sha256sum -c FILES.sha256
+mkdir -p "$HOME/diagnostic-results"
 sbatch --account=coc --qos=coc-ice --partition=coc-gpu \
   --nodes=1 --ntasks=1 --gres=gpu:l40s:1 --cpus-per-task=4 --mem=64G \
-  --time=01:00:00 --job-name=diagnostic-teacher \
-  --output=runs/logs/teacher-%j.log \
+  --time=01:00:00 --job-name=diagnostic-teacher-v3 \
+  --output="$HOME/diagnostic-results/slurm-%j.log" \
   cluster/research/diagnostic-teacher-pilot.sbatch
 ```
 
 These account/QOS settings come from the user's previously successful PACE allocation.
 The hour is a wall-time ceiling, not a runtime estimate; queue wait is additional.
-Outputs go to `runs/teacher-JOBID`, including the staging record. Contract failures deliberately
-produce a nonzero job exit and remain in `generations.jsonl`; do not silently rerun/drop them.
-Return the entire output directory and Slurm log even if no `summary.json` was produced.
+The code/input handoff is small; all active work goes to compute-node `/tmp`. Copy back
+`~/diagnostic-results/teacher-JOBID-return.tar.gz` and its `.sha256` file, plus the separate
+small `slurm-JOBID.log` and `sacct` output. The detailed child log is already inside the archive.
+Contract failures still produce a nonzero exit and retain their recorded evidence.
+No manual `tar` command or write to shared scratch is needed after the job.
 Only a fully valid six-case batch proceeds automatically to proposal ingestion; the resulting
 proposals still require review and are not training labels.
+
+The storage-only v3 retry retains the exact v2 task, context and summary bytes, model revision,
+decoding and generation limits. It does not switch to the newly improved v5 source contexts.
+Old packages and failed-run evidence remain frozen. The launcher tests cover quota preflight,
+read-only inputs, success/failure export, publication failure, cleanup and interruptions.
+Local Linux container checks additionally exercised the CLI and a real TERM during a child
+process; they used inert fixtures, not model inference or a PACE allocation.
 
 ### Package and return verification
 
@@ -212,7 +249,7 @@ The original v1 package remains frozen after its completed run. Future
 packages can be produced from committed code with:
 
 ```powershell
-.venv/Scripts/python.exe scripts/diagnostic_package.py --contexts runs/diagnostic-context-v2 --out runs/diagnostic-pace-v2.tar.gz
+.venv/Scripts/python.exe scripts/diagnostic_package.py --contexts runs/diagnostic-teacher-inputs-v2 --out runs/diagnostic-pace-v3.tar.gz
 ```
 
 This packages Git `HEAD`, not uncommitted source edits. It verifies that tasks match the

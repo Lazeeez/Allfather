@@ -282,6 +282,25 @@ def test_return_archive_rejects_unsafe_or_mixed_layout(returned, tmp_path, mutat
     assert not destination.exists()
 
 
+def test_node_local_job_status_survives_archive_review(returned, tmp_path):
+    package, run, *_ = returned
+    write(
+        run / "job.json",
+        {
+            "schema": "diagnostic-node-local-job-v1",
+            "job_id": "123",
+            "exit_code": 1,
+            "training_eligible": False,
+        },
+    )
+    target = tmp_path / "return.tar.gz"
+    return_archive(target, package, run)
+    report = review.read_report(package, archive=target)
+    assert report["job"]["exit_code"] == 1
+    assert report["valid_proposals"] == 2  # Job status is separate from proposal validity.
+    assert "job.json" in report["artifact_sha256"]
+
+
 @pytest.mark.parametrize(
     "mutation",
     [
