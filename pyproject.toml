@@ -1,12 +1,23 @@
 [project]
 name = "allfather"
-version = "0.1.0"
-description = "Bug localization on any git commit: hybrid retrieval, learned ranking and a fine-tuned reranker, measured on SWE-bench"
+version = "0.2.0"
+description = "Universal code search and bug localization engine: BM25 + static embeddings + LambdaMART + call/import/git-co-change graphs + 9-tool MCP server"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
     { name = "Lajat" }
+]
+keywords = ["code-search", "bug-localization", "mcp", "tree-sitter", "static-analysis", "rag"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Text Processing :: Indexing",
 ]
 requires-python = ">=3.11"
 dependencies = [
@@ -27,6 +38,11 @@ dependencies = [
     "unidiff>=1.0.1",
 ]
 
+[project.urls]
+Homepage = "https://allfather.dev/"
+Repository = "https://github.com/Lazeeez/Allfather"
+Issues = "https://github.com/Lazeeez/Allfather/issues"
+
 [project.optional-dependencies]
 # Dense retrieval. Kept optional: it pulls in PyTorch, which the lexical engine does not need.
 dense = [
@@ -34,6 +50,10 @@ dense = [
     "sentence-transformers>=5.0",
     "einops>=0.8",
     "peft>=0.17",
+]
+# Native OS filesystem events (inotify / ReadDirectoryChangesW / FSEvents) for `allfather mcp --watch`.
+watch = [
+    "watchfiles>=1.0",
 ]
 
 [project.scripts]

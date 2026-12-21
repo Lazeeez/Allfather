@@ -134,9 +134,17 @@ def default_assets_dir() -> Path:
     env = os.environ.get("ALLFATHER_ASSETS_DIR")
     if env:
         return Path(env)
+    pkg_assets = Path(__file__).resolve().parent / "_assets"
+    if (pkg_assets / "ranker.json").is_file():
+        return pkg_assets
     repo_assets = Path(__file__).resolve().parents[2] / "web" / "src" / "assets"
     if repo_assets.is_dir():
         return repo_assets
+    user_cache = (
+        Path(os.environ.get("LOCALAPPDATA") or (Path.home() / ".cache")) / "allfather" / "assets"
+    )
+    if (user_cache / "ranker.json").is_file():
+        return user_cache
     cwd_assets = Path.cwd() / "web" / "src" / "assets"
     if cwd_assets.is_dir():
         return cwd_assets
@@ -948,6 +956,7 @@ class LocalEngine:
     _sync_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     _watch_stop: threading.Event | None = field(default=None, init=False, repr=False)
     _watch_thread: threading.Thread | None = field(default=None, init=False, repr=False)
+    _watch_backend: str = field(default="none", init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.root = self.root.resolve()
@@ -958,21 +967,77 @@ class LocalEngine:
             self._git_intel = LocalGitIntel(self.root)
         return self._git_intel
 
-    def start_watcher(self, *, interval: float = 2.0, include_tests: bool = False) -> None:
-        """Keep the incremental index warm in a background daemon thread (ideal for MCP)."""
+    def start_watcher(
+        self,
+        *,
+        interval: float = 2.0,
+        include_tests: bool = False,
+        prefer_native: bool = True,
+    ) -> str:
+        """Keep the incremental index warm in a background daemon thread (ideal for MCP).
+
+        Uses OS filesystem events via optional ``watchfiles`` when installed, falling back
+        seamlessly to a zero-dependency polling thread otherwise.
+        """
         if self._watch_thread is not None and self._watch_thread.is_alive():
-            return
+            return self._watch_backend
         stop = threading.Event()
         self._watch_stop = stop
 
-        def _loop() -> None:
+        watchfiles_mod: Any = None
+        if prefer_native:
+            with contextlib.suppress(ImportError):
+                import watchfiles as watchfiles_mod  # type: ignore[import-not-found]
+
+        if watchfiles_mod is not None:
+            self._watch_backend = "watchfiles"
+            debounce_ms = max(100, int(interval * 250))
+
+            def _watch_filter(_change: Any, path_str: str) -> bool:
+                try:
+                    rel_parts = Path(path_str).resolve().relative_to(self.root).parts
+                except ValueError:
+                    return False
+                return not any(
+                    part in _SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]
+                )
+
+            def _native_loop() -> None:
+                try:
+                    for _changes in watchfiles_mod.watch(
+                        self.root,
+                        stop_event=stop,
+                        debounce=debounce_ms,
+                        watch_filter=_watch_filter,
+                    ):
+                        if stop.is_set():
+                            break
+                        with contextlib.suppress(Exception):
+                            self._file_list_cache.clear()
+                            self.sync(include_tests=include_tests, force_refresh=True)
+                except Exception:
+                    # If the OS watcher fails (e.g. inotify limit), fall back to polling cleanly.
+                    self._watch_backend = "polling"
+                    while not stop.wait(max(0.25, interval)):
+                        with contextlib.suppress(Exception):
+                            self.sync(include_tests=include_tests)
+
+            t = threading.Thread(target=_native_loop, name="allfather-watch-native", daemon=True)
+            self._watch_thread = t
+            t.start()
+            return self._watch_backend
+
+        self._watch_backend = "polling"
+
+        def _poll_loop() -> None:
             while not stop.wait(max(0.25, interval)):
                 with contextlib.suppress(Exception):
                     self.sync(include_tests=include_tests)
 
-        t = threading.Thread(target=_loop, name="allfather-watch", daemon=True)
+        t = threading.Thread(target=_poll_loop, name="allfather-watch-poll", daemon=True)
         self._watch_thread = t
         t.start()
+        return self._watch_backend
 
     def stop_watcher(self) -> None:
         if self._watch_stop is not None:
@@ -981,6 +1046,7 @@ class LocalEngine:
         if self._watch_thread is not None:
             self._watch_thread.join(timeout=2.0)
             self._watch_thread = None
+        self._watch_backend = "none"
 
     def close(self) -> None:
         self.stop_watcher()
@@ -1264,6 +1330,7 @@ class LocalEngine:
             "confidence_ready": self._confidence is not None,
             "reranker_ready": self.rerank_adapter is not None,
             "watcher_running": bool(self._watch_thread and self._watch_thread.is_alive()),
+            "watcher_backend": self._watch_backend,
             "index_ms": round(index_ms, 1),
             **self._last_stats,
         }

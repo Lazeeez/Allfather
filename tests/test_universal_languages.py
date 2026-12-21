@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from allfather.diagnosis.probes import execute_probe_local
 from allfather.index.chunker import MODULE, chunk_file
 from allfather.local import LocalEngine
@@ -323,3 +325,50 @@ def test_local_ce_reranker_and_file_watcher(tmp_path: Path) -> None:
     finally:
         engine.stop_watcher()
         assert engine.status()["watcher_running"] is False
+        assert engine.status()["watcher_backend"] == "none"
+
+
+def test_native_watchfiles_backend_when_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+    import time
+    import types
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "app.py").write_text("def init_app():\n    return 1\n", encoding="utf-8")
+
+    # Simulate an installed `watchfiles` module yielding one change batch then waiting on stop_event.
+    fake_wf = types.ModuleType("watchfiles")
+    triggered = []
+
+    def _fake_watch(root: Path, *, stop_event=None, debounce=200, watch_filter=None):
+        changed = tmp_path / "src" / "live_added.py"
+        changed.write_text("def live_hot_reload_fn():\n    return 42\n", encoding="utf-8")
+        assert watch_filter is None or watch_filter(1, str(changed)) is True
+        assert watch_filter is None or watch_filter(1, str(tmp_path / ".git" / "index")) is False
+        triggered.append(debounce)
+        yield {(1, str(changed))}
+        while stop_event is not None and not stop_event.is_set():
+            stop_event.wait(0.05)
+
+    fake_wf.watch = _fake_watch  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "watchfiles", fake_wf)
+
+    engine = LocalEngine(tmp_path, assets_dir=ASSETS, persist_cache=False)
+    backend = engine.start_watcher(interval=1.0, prefer_native=True)
+    try:
+        assert backend == "watchfiles"
+        assert engine.status()["watcher_backend"] == "watchfiles"
+        found = False
+        for _ in range(30):
+            if engine._view is not None and any(
+                u.qualname == "live_hot_reload_fn" for u in engine._view.units
+            ):
+                found = True
+                break
+            time.sleep(0.05)
+        assert found and triggered
+    finally:
+        engine.stop_watcher()
+        assert engine.status()["watcher_backend"] == "none"

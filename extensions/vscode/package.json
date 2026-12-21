@@ -1,0 +1,75 @@
+{
+  "name": "allfather-code-search",
+  "displayName": "Allfather Code Search & MCP",
+  "description": "Local universal bug localization, structured code search, diff impact analysis, and 9-tool MCP server for VS Code and Cursor.",
+  "version": "0.2.0",
+  "publisher": "allfather",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "mcpServerDefinitionProviders": [
+      {
+        "id": "allfather.mcp",
+        "label": "Allfather Local Code Search"
+      }
+    ],
+    "commands": [
+      {
+        "command": "allfather.locateBug",
+        "title": "Allfather: Locate Bug"
+      },
+      {
+        "command": "allfather.searchCode",
+        "title": "Allfather: Search Code (Filters & Regex)"
+      },
+      {
+        "command": "allfather.findReferences",
+        "title": "Allfather: Find References at Cursor"
+      },
+      {
+        "command": "allfather.diffImpact",
+        "title": "Allfather: Diff Impact Analysis"
+      }
+    ],
+    "configuration": {
+      "title": "Allfather",
+      "properties": {
+        "allfather.command": {
+          "type": "string",
+          "default": "uvx",
+          "description": "Executable used to launch Allfather (e.g. 'uvx', 'allfather', or path to '.venv/Scripts/allfather')."
+        },
+        "allfather.argsPrefix": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "allfather"
+          ],
+          "description": "Arguments placed before the Allfather subcommand (leave as ['allfather'] when using uvx, or [] when pointing directly at the allfather binary)."
+        },
+        "allfather.watch": {
+          "type": "boolean",
+          "default": true,
+          "description": "Keep the MCP index continuously synchronized in the background as files change."
+        },
+        "allfather.rerank": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable optional local cross-encoder reranking when a LoRA adapter is available."
+        }
+      }
+    }
+  }
+}

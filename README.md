@@ -456,7 +456,7 @@ Connect Allfather directly to Claude Code, Cursor, Codex, or Antigravity over st
 }
 ```
 
-Exposed tools: `locate_bug`, `search_code`, `inspect_symbol`, `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, and `repo_status`.
+Exposed tools: `locate_bug`, `search_code`, `inspect_symbol`, `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, and `repo_status`. Install the optional `watch` extra (`uv sync --extra watch`) to use native OS filesystem events (`watchfiles`) instead of polling, or sideload the zero-dependency VS Code / Cursor wrapper in [extensions/vscode/](extensions/vscode/). To build a self-contained wheel with bundled offline assets for `uvx allfather mcp`, run `uv run python scripts/build_wheel_assets.py && uv build`.
 
 ## GitHub Action
 
