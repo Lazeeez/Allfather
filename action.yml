@@ -36,4 +36,4 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         ALLFATHER_TOP: ${{ inputs.top }}
         ISSUE: ${{ github.event.issue.number }}
-      run: uv run --project "$GITHUB_ACTION_PATH" python "$GITHUB_ACTION_PATH/scripts/allfather_action.py" --repo "$GITHUB_REPOSITORY" --issue "$ISSUE" --sha "$GITHUB_SHA"
+      run: uv run --project "$GITHUB_ACTION_PATH" python "$GITHUB_ACTION_PATH/scripts/allfather_action.py" --repo "$GITHUB_REPOSITORY" --issue "$ISSUE" --sha "$GITHUB_SHA" --workspace "$GITHUB_WORKSPACE"
