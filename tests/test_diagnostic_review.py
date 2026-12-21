@@ -258,6 +258,21 @@ def test_legacy_tree_metadata_keeps_original_identity_but_other_assets_are_rejec
             review.audit(package, run)
 
 
+class _ZeroStream(io.RawIOBase):
+    def __init__(self, remaining: int) -> None:
+        self._remaining = remaining
+
+    def readable(self) -> bool:
+        return True
+
+    def read(self, size: int = -1) -> bytes:
+        if self._remaining <= 0:
+            return b""
+        n = self._remaining if size is None or size < 0 else min(size, self._remaining)
+        self._remaining -= n
+        return b"\0" * n
+
+
 def return_archive(target, package, run, mutation=None):
     with tarfile.open(target, "w:gz") as archive:
         for name in ("PACKAGE.json", "FILES.sha256"):
@@ -277,7 +292,9 @@ def return_archive(target, package, run, mutation=None):
                 member.type, member.linkname = tarfile.SYMTYPE, "../../outside"
             if mutation == "oversized":
                 member.size = 33 * 2**20
-            archive.addfile(member)
+                archive.addfile(member, _ZeroStream(member.size))
+            else:
+                archive.addfile(member)
         else:
             content = b"fixture log only"
             member = tarfile.TarInfo("runs/logs/teacher-123.log")
