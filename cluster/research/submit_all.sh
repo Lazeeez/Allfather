@@ -3,6 +3,7 @@
 # Usage:
 #   bash cluster/research/submit_all.sh --dry-run
 #   bash cluster/research/submit_all.sh
+#   bash cluster/research/submit_all.sh --gpu-only
 #   bash cluster/research/submit_all.sh --with-ce4b
 set -euo pipefail
 
@@ -11,10 +12,12 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 DRY=0
 WITH_CE4B=0
+GPU_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY=1 ;;
     --with-ce4b) WITH_CE4B=1 ;;
+    --gpu-only) GPU_ONLY=1 ;;
     *) echo "Unknown flag: $arg" >&2; exit 2 ;;
   esac
 done
@@ -46,7 +49,9 @@ submit "listwise-vllm" --partition="$GPU_PART" --gres="$GPU_GRES" --export="ALL,
 submit "anchoring-agent" --partition="$GPU_PART" --gres="$GPU_GRES" --export="ALL,REPO=$REPO" cluster/research/anchoring_agent.sbatch
 
 # 3. Tier-2 Universal Language Benchmark & Platt Confidence Calibration (CPU node)
-submit "tier2-calibration" --partition="$CPU_PART" --export="ALL,REPO=$REPO" cluster/research/tier2_calibration.sbatch
+if [ "$GPU_ONLY" = 0 ]; then
+  submit "tier2-calibration" --partition="$CPU_PART" --export="ALL,REPO=$REPO" cluster/research/tier2_calibration.sbatch
+fi
 
 # 4. Optional: Candidate C (Qwen3-Reranker-4B) 5-fold multilingual reranker
 if [ "$WITH_CE4B" = 1 ]; then

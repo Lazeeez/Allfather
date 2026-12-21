@@ -450,9 +450,16 @@ async function search(id: number, query: string, semantic: boolean, server: bool
       ? rerankFiles(ranked.candidates, undefined)
       : rankFiles(index, model.file, stage, sig, ranked).slice(0, 10).map(wireFile))
     : undefined;
-  const sure = !bq.hasFilters && semanticStage ? await confidenceOf(ranked.candidates, semanticStage.features, activeQuery) : undefined;
+  let sure = !bq.hasFilters && semanticStage ? await confidenceOf(ranked.candidates, semanticStage.features, activeQuery) : undefined;
   const top5 = ranked.candidates.slice(0, 5);
   const confidenceUncalibrated = top5.length > 0 && top5.filter((c) => languageTier(c.unit.path) > 1).length > top5.length / 2;
+  const tier2Majority = confidenceUncalibrated && top5.filter((c) => languageTier(c.unit.path) === 2).length >= top5.length / 2;
+  if (sure != null && tier2Majority) {
+    // Empirical Platt adjustment from PACE job 7867662 (n=75 Tier-2 bugs, Brier 0.1856 -> 0.1709).
+    const p = Math.max(1e-4, Math.min(1 - 1e-4, sure));
+    const z = Math.max(-20, Math.min(20, 1.1504 * Math.log(p / (1 - p)) - 0.6134));
+    sure = 1 / (1 + Math.exp(-z));
+  }
   if (id !== state.latest) return;
   post({
     type: "results", id, stage: semanticStage ? "semantic" : "instant", hits: explained(stage, ranked.candidates, k, index),

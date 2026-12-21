@@ -422,3 +422,9 @@ def test_pace_scripts_helpers_and_lf_line_endings() -> None:
         raw = (ROOT / rel).read_bytes()
         assert b"\r\n" not in raw, f"{rel} has CRLF line endings; Slurm requires LF"
         assert raw.startswith(b"#!/"), f"{rel} missing shebang"
+
+    from allfather.local import _apply_tier2_platt
+
+    # Negative Platt intercept corrects Tier-2 overconfidence cleanly while remaining monotonic.
+    assert 0.0 < _apply_tier2_platt(0.2) < _apply_tier2_platt(0.5) < _apply_tier2_platt(0.8) < 1.0
+    assert _apply_tier2_platt(0.5) < 0.5

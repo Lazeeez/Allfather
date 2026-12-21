@@ -20,9 +20,10 @@ MODEL="${MODEL:-Qwen/Qwen3-Coder-30B-A3B-Instruct}"
 PARSER="${PARSER:-qwen3_coder}"
 OUT_DIR="${OUT_DIR:-$HOME/pace-results/anchoring-${SLURM_JOB_ID:-local}}"
 WORK="${TMPDIR:-/tmp}/allfather-anchoring-${SLURM_JOB_ID:-$$}"
-mkdir -p "$OUT_DIR" "$WORK"
+mkdir -p "$OUT_DIR" "$WORK/out"
 
-HF_CLI="$REPO/.venv/bin/hf" . "$REPO/cluster/stage_models.sh"
+export HF_CLI="$(command -v "$REPO/.venv/bin/hf" || command -v "$VLLM_ENV/bin/hf" || command -v hf)"
+. "$REPO/cluster/stage_models.sh"
 nvidia-smi -L
 stage_models "$MODEL"
 
@@ -30,12 +31,14 @@ PORT=$((22000 + ${SLURM_JOB_ID:-$$} % 10000))
 VLLM_LOG="$WORK/vllm.log"
 "$VLLM_ENV/bin/vllm" serve "$MODEL" ${REVISION:+--revision "$REVISION"} \
   --tensor-parallel-size "${GPUS:-1}" --max-model-len "${CONTEXT:-65536}" \
+  --gpu-memory-utilization 0.92 \
   --enable-auto-tool-choice --tool-call-parser "$PARSER" \
   --served-model-name "$MODEL" --host 127.0.0.1 --port "$PORT" > "$VLLM_LOG" 2>&1 &
 SERVER=$!
 cleanup() {
   kill "$SERVER" 2>/dev/null || true
   cp -f "$WORK/out/"*.json "$WORK/out/"*.jsonl "$OUT_DIR/" 2>/dev/null || true
+  [ -f "$VLLM_LOG" ] && tail -n 100 "$VLLM_LOG" > "$OUT_DIR/vllm_tail.log" 2>/dev/null || true
   rm -rf "$WORK" "${HF_HOME:-}"
 }
 trap cleanup EXIT

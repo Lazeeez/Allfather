@@ -12,6 +12,7 @@ import contextlib
 import fnmatch
 import hashlib
 import json
+import math
 import os
 import pickle
 import re
@@ -733,6 +734,18 @@ def _reasons_for_row(x: np.ndarray, features: list[str]) -> tuple[str, ...]:
     if x[col["class_in_code"]] > 0:
         out.append("class named")
     return tuple(out)
+
+
+# Empirical Platt recalibration for Tier-2 universal languages (C++, C#, Ruby, PHP, Kotlin)
+# fitted on 75 real mined bugs (PACE job 7867662; raw Brier 0.1856 -> calibrated Brier 0.1709).
+_TIER2_PLATT_A = 1.1504
+_TIER2_PLATT_B = -0.6134
+
+
+def _apply_tier2_platt(prob: float) -> float:
+    p = max(1e-4, min(1.0 - 1e-4, float(prob)))
+    z = _TIER2_PLATT_A * math.log(p / (1.0 - p)) + _TIER2_PLATT_B
+    return 1.0 / (1.0 + math.exp(-max(-20.0, min(20.0, z))))
 
 
 def _confidence_band(prob: float | None, model: dict[str, Any] | None) -> str:
@@ -1613,12 +1626,26 @@ class LocalEngine:
         dispersion = len({h.path for h in hits[:10]})
         top_tiers = [universal.language_tier(h.path) for h in hits[:5]]
         calibrated = not top_tiers or (sum(1 for t in top_tiers if t == 1) * 2 >= len(top_tiers))
+        tier2_majority = (
+            not calibrated
+            and bool(top_tiers)
+            and sum(1 for t in top_tiers if t == 2) * 2 >= len(top_tiers)
+        )
+        if conf_prob is not None and tier2_majority:
+            conf_prob = _apply_tier2_platt(conf_prob)
+            band = _confidence_band(conf_prob, self._confidence)
         guidance = _build_guidance(band, conf_prob, agreement, mention_cov, dispersion)
         if not calibrated and band != "too_short":
-            guidance += (
-                " Note: top results are in Tier-2/3 languages outside the 6-language calibration "
-                "set; treat the confidence percentage as a rough lead."
-            )
+            if tier2_majority:
+                guidance += (
+                    " Note: confidence was Platt-adjusted using our 75-bug Tier-2 calibration pilot "
+                    "(C++/C#/Ruby/PHP/Kotlin); treat it as a rough guide."
+                )
+            else:
+                guidance += (
+                    " Note: top results are in Tier-3 languages outside the calibration set; "
+                    "treat the confidence percentage as a rough lead."
+                )
 
         diag = Diagnostics(
             confidence=conf_prob,
