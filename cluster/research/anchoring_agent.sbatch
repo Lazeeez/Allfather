@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=allfather-anchoring
-#SBATCH --gres=gpu:A100:1
+#SBATCH --gres=gpu:h100:1
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=64G
 #SBATCH --time=12:00:00
@@ -13,7 +13,10 @@ REPO="${REPO:-${SLURM_SUBMIT_DIR:-$(pwd)}}"
 export HF_TOKEN_PATH="$HOME/.cache/huggingface/token" PYTHONUTF8=1
 VLLM_ENV="${VLLM_ENV:-$HOME/scratch/vllm-env}"
 export PATH="$VLLM_ENV/bin:$PATH"
-MODEL="${MODEL:-Qwen/Qwen3-Coder-Next}"
+if command -v module >/dev/null 2>&1 && module load cuda >/dev/null 2>&1 && command -v nvcc >/dev/null; then
+  export CUDA_HOME="$(dirname "$(dirname "$(command -v nvcc)")")"
+fi
+MODEL="${MODEL:-Qwen/Qwen3-Coder-30B-A3B-Instruct}"
 PARSER="${PARSER:-qwen3_coder}"
 OUT_DIR="${OUT_DIR:-$HOME/pace-results/anchoring-${SLURM_JOB_ID:-local}}"
 WORK="${TMPDIR:-/tmp}/allfather-anchoring-${SLURM_JOB_ID:-$$}"

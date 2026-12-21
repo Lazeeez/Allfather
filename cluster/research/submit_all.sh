@@ -23,8 +23,9 @@ mkdir -p "$REPO/runs" "$HOME/pace-results"
 COMMON_ARGS=()
 [ -n "${SLURM_ACCOUNT:-}" ] && COMMON_ARGS+=(--account="$SLURM_ACCOUNT")
 [ -n "${SLURM_QOS:-}" ] && COMMON_ARGS+=(--qos="$SLURM_QOS")
-GPU_PART="${SLURM_PARTITION:-coc-gpu}"
-CPU_PART="${CPU_PARTITION:-coc-cpu}"
+GPU_PART="${SLURM_PARTITION:-ice-gpu}"
+CPU_PART="${CPU_PARTITION:-ice-cpu}"
+GPU_GRES="gpu:${GPU_TYPE:-h100}:1"
 
 submit() {
   local label="$1"; shift
@@ -38,18 +39,18 @@ submit() {
 }
 
 cd "$REPO"
-# 1. Stage-4 Listwise Call-Graph Cluster Reranker on vLLM (A100)
-submit "listwise-vllm" --partition="$GPU_PART" --export="ALL,REPO=$REPO" cluster/research/listwise_vllm.sbatch
+# 1. Stage-4 Listwise Call-Graph Cluster Reranker on vLLM
+submit "listwise-vllm" --partition="$GPU_PART" --gres="$GPU_GRES" --export="ALL,REPO=$REPO" cluster/research/listwise_vllm.sbatch
 
-# 2. ADR 0038 Track A: Calibrated Localizer-as-Agent-Tool & Anchoring Study (A100)
-submit "anchoring-agent" --partition="$GPU_PART" --export="ALL,REPO=$REPO" cluster/research/anchoring_agent.sbatch
+# 2. ADR 0038 Track A: Calibrated Localizer-as-Agent-Tool & Anchoring Study
+submit "anchoring-agent" --partition="$GPU_PART" --gres="$GPU_GRES" --export="ALL,REPO=$REPO" cluster/research/anchoring_agent.sbatch
 
 # 3. Tier-2 Universal Language Benchmark & Platt Confidence Calibration (CPU node)
 submit "tier2-calibration" --partition="$CPU_PART" --export="ALL,REPO=$REPO" cluster/research/tier2_calibration.sbatch
 
-# 4. Optional: Candidate C (Qwen3-Reranker-4B) 5-fold multilingual reranker (H100)
+# 4. Optional: Candidate C (Qwen3-Reranker-4B) 5-fold multilingual reranker
 if [ "$WITH_CE4B" = 1 ]; then
-  submit "ce-multilang-4b" --partition="$GPU_PART" --array=0-4 --gres=gpu:H100:1 --time=24:00:00 --export="ALL,CANDIDATE=C" cluster/ce_multilang/fold.sbatch
+  submit "ce-multilang-4b" --partition="$GPU_PART" --array=0-4 --gres="$GPU_GRES" --time=16:00:00 --export="ALL,CANDIDATE=C" cluster/ce_multilang/fold.sbatch
 fi
 
 echo ""
