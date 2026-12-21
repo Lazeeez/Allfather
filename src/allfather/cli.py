@@ -730,6 +730,133 @@ def cmd_probe(args: argparse.Namespace) -> None:
         sys.exit(1)
 
 
+def cmd_doctor(args: argparse.Namespace) -> None:
+    import importlib.metadata
+    import importlib.util
+    import os
+    import platform
+    import shutil
+
+    from allfather.local import (
+        _default_local_cache_path,
+        default_assets_dir,
+        default_reranker_adapter,
+    )
+    from allfather.search.onnx_dense import default_onnx_model_dir
+
+    root = args.path.resolve()
+    assets = (args.assets or default_assets_dir()).resolve()
+    try:
+        pkg_version = importlib.metadata.version("allfather")
+    except importlib.metadata.PackageNotFoundError:
+        pkg_version = "dev"
+
+    asset_files = {}
+    for name in ("ranker.json", "confidence.json", "static-model.bin"):
+        p = assets / name
+        asset_files[name] = {
+            "present": p.is_file(),
+            "size_mb": round(p.stat().st_size / (1024 * 1024), 2) if p.is_file() else 0.0,
+        }
+
+    def _has_mod(name: str) -> bool:
+        return importlib.util.find_spec(name) is not None
+
+    adapter = default_reranker_adapter()
+    onnx_dir = default_onnx_model_dir()
+    cache_path = _default_local_cache_path(root)
+    mcp_candidates = {
+        "claude": root / ".mcp.json",
+        "cursor": root / ".cursor" / "mcp.json",
+        "vscode": root / ".vscode" / "mcp.json",
+        "codex": root / ".codex" / "config.toml",
+        "windsurf": root / ".windsurf" / "mcp.json",
+    }
+    configured_mcp: list[str] = []
+    for name, cfg_path in mcp_candidates.items():
+        if cfg_path.is_file():
+            try:
+                if "allfather" in cfg_path.read_text(encoding="utf-8", errors="ignore").lower():
+                    configured_mcp.append(name)
+            except OSError:
+                pass
+
+    hints: list[str] = []
+    if not all(v["present"] for v in asset_files.values()):
+        hints.append(
+            "Offline model assets missing; run `python scripts/build_wheel_assets.py` or reinstall `allfather`."
+        )
+    if not _has_mod("watchfiles"):
+        hints.append(
+            "Install `watchfiles` (`pip install 'allfather[watch]'`) for native OS file watching instead of polling."
+        )
+    if not configured_mcp:
+        hints.append(
+            "No MCP client configured in this repo yet; run `allfather init --rules` for 1-click setup."
+        )
+
+    report = {
+        "version": pkg_version,
+        "python": platform.python_version(),
+        "platform": f"{platform.system()} {platform.machine()}",
+        "root": str(root),
+        "git": {
+            "binary": shutil.which("git") is not None,
+            "is_repo": (root / ".git").exists(),
+        },
+        "assets_dir": str(assets),
+        "assets": asset_files,
+        "cache": {
+            "path": str(cache_path),
+            "exists": cache_path.is_file(),
+            "size_mb": (
+                round(cache_path.stat().st_size / (1024 * 1024), 2) if cache_path.is_file() else 0.0
+            ),
+        },
+        "extras": {
+            "watchfiles": _has_mod("watchfiles"),
+            "onnxruntime": _has_mod("onnxruntime"),
+            "onnx_model": str(onnx_dir) if onnx_dir else None,
+            "torch": _has_mod("torch"),
+            "peft": _has_mod("peft"),
+            "reranker_adapter": str(adapter) if adapter else None,
+            "listwise_provider": os.environ.get("ALLFATHER_LLM_PROVIDER") or None,
+        },
+        "mcp_clients": configured_mcp,
+        "hints": hints,
+        "ok": all(v["present"] for v in asset_files.values()),
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return
+
+    print(f"Allfather {report['version']}  (Python {report['python']}, {report['platform']})")
+    print(f"Repo:   {report['root']}  (git={'yes' if report['git']['is_repo'] else 'no'})")
+    print(f"Assets: {report['assets_dir']}")
+    for name, info in asset_files.items():
+        mark = "OK" if info["present"] else "MISSING"
+        print(f"  [{mark:<7}] {name:<18} ({info['size_mb']:.2f} MB)")
+    print(
+        f"Cache:  {report['cache']['path']} "
+        f"({'present, ' + str(report['cache']['size_mb']) + ' MB' if report['cache']['exists'] else 'not created yet'})"
+    )
+    print(
+        "Extras: "
+        f"watchfiles={'yes' if report['extras']['watchfiles'] else 'no (polling fallback)'}, "
+        f"onnxruntime={'yes' if report['extras']['onnxruntime'] else 'no'}, "
+        f"torch/peft={'yes' if (report['extras']['torch'] and report['extras']['peft']) else 'no'}, "
+        f"rerank_adapter={'yes' if report['extras']['reranker_adapter'] else 'no'}, "
+        f"listwise={report['extras']['listwise_provider'] or 'off'}"
+    )
+    print(
+        "MCP:    " + (", ".join(configured_mcp) if configured_mcp else "none detected in this repo")
+    )
+    if hints:
+        print("\nNext steps:")
+        for h in hints:
+            print(f"  - {h}")
+
+
 def cmd_mcp(args: argparse.Namespace) -> None:
     from allfather.local import default_reranker_adapter
     from allfather.mcp import serve_stdio
@@ -1046,6 +1173,14 @@ def main(argv: list[str] | None = None) -> None:
     imp.add_argument("--json", action="store_true")
     imp.add_argument("--assets", type=Path)
     imp.set_defaults(func=cmd_impact)
+
+    doc = sub.add_parser(
+        "doctor", help="check offline assets, optional extras, cache, and MCP client configs"
+    )
+    doc.add_argument("--path", "--repo", dest="path", type=Path, default=Path("."))
+    doc.add_argument("--assets", type=Path)
+    doc.add_argument("--json", action="store_true")
+    doc.set_defaults(func=cmd_doctor)
 
     args = parser.parse_args(argv)
     args.func(args)

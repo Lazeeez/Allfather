@@ -381,6 +381,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   const [prBlast, setPrBlast] = useState<PrBlast | null>(null);
   const [copied, setCopied] = useState(false);
   const [packCopied, setPackCopied] = useState(false);
+  const [mcpCopied, setMcpCopied] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [token, setToken] = useState<string>(() => {
     try { return sessionStorage.getItem("allfather_gh_pat") ?? ""; } catch { return ""; }
@@ -710,6 +711,31 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     }
   };
 
+  const insertFilter = (token: string) => {
+    setQuery((prev) => {
+      const trimmed = prev.trim();
+      if (trimmed.includes(token)) return prev;
+      return trimmed ? `${token} ${trimmed}` : token;
+    }, "typed");
+    requestAnimationFrame(() => {
+      const el = queryBox.current;
+      if (!el) return;
+      el.focus();
+      if (token === "/regex/") {
+        el.setSelectionRange(1, 6);
+      } else {
+        el.setSelectionRange(token.length, token.length);
+      }
+    });
+  };
+
+  const copyMcpSetup = async () => {
+    if (await copyText("uvx allfather init --rules")) {
+      setMcpCopied(true);
+      setTimeout(() => setMcpCopied(false), 1800);
+    }
+  };
+
   const fetchIssues = async () => {
     if (!info) return;
     setIssues("loading");
@@ -921,6 +947,17 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
                   onClick={() => setQuery(`${i.title}\n\n${(i.body ?? "").slice(0, 1500)}`, "issue", i.html_url)}>#{i.number} {i.title}</button>
               ))}
             </div>
+            <div class="chips" aria-label="Structured search filters">
+              <span class="muted small">Filters:</span>
+              {([
+                ["lang:", "Filter by language (e.g. lang:py, lang:ts, lang:cpp)"],
+                ["path:", "Filter by file path substring (e.g. path:src/auth)"],
+                ["sym:", "Filter by symbol/function name (e.g. sym:verify)"],
+                ["/regex/", "Match code with a regular expression"],
+              ] as const).map(([tok, tip]) => (
+                <button key={tok} class="chip" type="button" title={tip} onClick={() => insertFilter(tok)}>{tok}</button>
+              ))}
+            </div>
             <div class="toolbar">
               <Seg small label="Result granularity" value={view} onChange={setView} options={[["functions", "Functions"], ["files", "Files"]] as const} />
               <label class="switch" hidden={!w.stages?.rerank} title="Re-read the top candidates with a small language model (downloaded once, then cached)">
@@ -935,6 +972,9 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
               <span class="toolbar-links push">
                 <button class={`link-btn${showMap ? " on" : ""}`} type="button" aria-pressed={showMap} onClick={() => setShowMap(!showMap)}
                   title="The repository as a tree, with the results lit up">{showMap ? "Hide the map" : "Show the map"}</button>
+                <button class="link-btn" type="button" onClick={() => void copyMcpSetup()} title="Copy 1-line CLI command to configure Allfather MCP in Claude Code, Cursor, VS Code, Codex, and Windsurf">
+                  {mcpCopied ? "MCP command copied ✓" : "Copy MCP setup"}
+                </button>
                 {w.results && w.results.hits.length > 0 && (
                   <button class="link-btn" type="button" onClick={() => void copyContextPack()} title="Copy top candidates, calibrated confidence, and source snippets as Markdown for an AI agent or PR">
                     {packCopied ? "Context pack copied ✓" : "Copy context pack"}

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -58,9 +59,15 @@ def _language() -> Language:
     return Language(tree_sitter_python.language())
 
 
-@lru_cache(maxsize=1)
+_THREAD_LOCAL = threading.local()
+
+
 def _parser() -> Parser:
-    return Parser(_language())
+    parser = getattr(_THREAD_LOCAL, "parser", None)
+    if parser is None:
+        parser = Parser(_language())
+        _THREAD_LOCAL.parser = parser
+    return parser
 
 
 @lru_cache(maxsize=1)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
@@ -97,9 +98,19 @@ def _grammar(lang: str) -> Language:
     raise ValueError(f"no grammar for {lang}")
 
 
-@cache
+_THREAD_LOCAL = threading.local()
+
+
 def _parser(lang: str) -> Parser:
-    return Parser(_grammar(lang))
+    parsers: dict[str, Parser] | None = getattr(_THREAD_LOCAL, "parsers", None)
+    if parsers is None:
+        parsers = {}
+        _THREAD_LOCAL.parsers = parsers
+    parser = parsers.get(lang)
+    if parser is None:
+        parser = Parser(_grammar(lang))
+        parsers[lang] = parser
+    return parser
 
 
 def parse(source: bytes, lang: str) -> Tree:

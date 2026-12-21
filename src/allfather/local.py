@@ -21,6 +21,7 @@ import subprocess
 import threading
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -1201,8 +1202,10 @@ class LocalEngine:
         newly_parsed: list[tuple[str, _ParsedFile]] = []
         file_sigs: list[tuple[str, int, int]] = []
         active_files: list[tuple[str, _ParsedFile]] = []
+        resolved: list[tuple[str, _ParsedFile] | None] = [None] * len(selected)
+        to_parse: list[tuple[int, str, os.stat_result]] = []
 
-        for rel in selected:
+        for idx, rel in enumerate(selected):
             full_str = root_prefix + (rel.replace("/", os.sep) if os.sep != "/" else rel)
             try:
                 st = os.stat(full_str)
@@ -1215,7 +1218,7 @@ class LocalEngine:
                 and cached.size == st.st_size
             ):
                 reused += 1
-                parsed = cached
+                resolved[idx] = (rel, cached)
             else:
                 from_disk = (
                     disk.get_file(rel, st.st_mtime_ns, st.st_size) if disk is not None else None
@@ -1223,15 +1226,35 @@ class LocalEngine:
                 if from_disk is not None:
                     self._parsed_files[rel] = from_disk
                     reused += 1
-                    parsed = from_disk
+                    resolved[idx] = (rel, from_disk)
                 else:
-                    parsed = _parse_local_file(self.root, rel, st)
-                    if parsed is None:
-                        self._parsed_files.pop(rel, None)
-                        continue
-                    self._parsed_files[rel] = parsed
-                    newly_parsed.append((rel, parsed))
-                    reparsed += 1
+                    to_parse.append((idx, rel, st))
+
+        if to_parse:
+            if len(to_parse) >= 24:
+                max_workers = min(8, os.cpu_count() or 4)
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    parsed_items = list(
+                        pool.map(
+                            lambda item: _parse_local_file(self.root, item[1], item[2]), to_parse
+                        )
+                    )
+            else:
+                parsed_items = [_parse_local_file(self.root, rel, st) for _, rel, st in to_parse]
+
+            for (idx, rel, _), parsed in zip(to_parse, parsed_items, strict=True):
+                if parsed is None:
+                    self._parsed_files.pop(rel, None)
+                    continue
+                self._parsed_files[rel] = parsed
+                newly_parsed.append((rel, parsed))
+                resolved[idx] = (rel, parsed)
+                reparsed += 1
+
+        for item in resolved:
+            if item is None:
+                continue
+            rel, parsed = item
             if parsed.units or parsed.module_unit is not None:
                 active_files.append((rel, parsed))
                 file_sigs.append((rel, parsed.mtime_ns, parsed.size))

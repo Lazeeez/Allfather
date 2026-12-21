@@ -305,3 +305,120 @@ def test_git_similar_commits_and_pr_action_comment(tmp_path: Path) -> None:
     assert "src/config.py" in md
     assert "check_session" in md
     assert "https://allfather.dev/acme/app/pull/42" in md
+
+
+def test_parallel_cold_indexing_is_deterministic_and_thread_safe(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    # Create 30 mixed-language files (> 24 threshold) to exercise ThreadPoolExecutor path.
+    for i in range(10):
+        (tmp_path / "src" / f"mod_{i:02d}.py").write_text(
+            f"def py_worker_{i}(x):\n    return x + {i}\n", encoding="utf-8"
+        )
+        (tmp_path / "src" / f"svc_{i:02d}.ts").write_text(
+            f"export function tsWorker{i}(n: number) {{ return n + {i}; }}\n", encoding="utf-8"
+        )
+        (tmp_path / "src" / f"engine_{i:02d}.cpp").write_text(
+            f"int cpp_worker_{i}(int n) {{ return n + {i}; }}\n", encoding="utf-8"
+        )
+
+    eng1 = LocalEngine(tmp_path, assets_dir=ASSETS, use_semantic=False, persist_cache=False)
+    view1, _ = eng1.sync()
+    eng2 = LocalEngine(tmp_path, assets_dir=ASSETS, use_semantic=False, persist_cache=False)
+    view2, _ = eng2.sync()
+
+    assert len(view1.files) == 30
+    assert view1.files == view2.files
+    assert [u.id for u in view1.units] == [u.id for u in view2.units]
+    res = eng1.locate("tsWorker7 fails on negative input")
+    assert res.hits[0].qualname == "tsWorker7"
+
+
+def test_cli_doctor_json_reports_assets_and_mcp(tmp_path: Path, capsys) -> None:
+    from allfather.cli import main as cli_main
+
+    cli_main(["doctor", "--path", str(tmp_path), "--assets", str(ASSETS), "--json"])
+    before = json.loads(capsys.readouterr().out)
+    assert before["ok"] is True
+    assert before["assets"]["ranker.json"]["present"] is True
+    assert before["mcp_clients"] == []
+    assert any("allfather init" in h for h in before["hints"])
+
+    run_init(tmp_path, targets=["claude"])
+    cli_main(["doctor", "--path", str(tmp_path), "--assets", str(ASSETS), "--json"])
+    after = json.loads(capsys.readouterr().out)
+    assert "claude" in after["mcp_clients"]
+
+
+def test_pace_scripts_helpers_and_lf_line_endings() -> None:
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import pace_anchoring_eval as ae
+    import pace_listwise_eval as lw
+    import tier2_benchmark as t2
+
+    rows = [
+        {
+            "id": "i1",
+            "gold_functions": ["a.py::bug"],
+            "baseline_top10": ["b.py::ok", "a.py::bug"],
+            "listwise_top10": ["a.py::bug", "b.py::ok"],
+            "recommended_count": 1,
+        },
+        {
+            "id": "i2",
+            "gold_functions": ["c.py::fix"],
+            "baseline_top10": ["c.py::fix", "d.py::other"],
+            "listwise_top10": ["c.py::fix", "d.py::other"],
+            "recommended_count": 1,
+        },
+    ]
+    summary = lw.summarize_predictions(rows)
+    assert summary["n"] == 2
+    assert summary["listwise"]["hit@1"] == 1.0
+    assert summary["baseline"]["hit@1"] == 0.5
+    assert summary["paired_deltas"]["hit@1"]["delta"] > 0
+
+    anchoring_report = ae._build_report(
+        {
+            "none": {
+                "i1": {
+                    "id": "i1",
+                    "repo": "acme/app",
+                    "gold_functions": ["a.py::bug"],
+                    "answer": {"functions": [{"file": "b.py", "name": "ok"}]},
+                    "turns": 6,
+                    "usage": {"prompt_tokens": 2000, "completion_tokens": 300},
+                }
+            },
+            "calibrated_tool": {
+                "i1": {
+                    "id": "i1",
+                    "repo": "acme/app",
+                    "gold_functions": ["a.py::bug"],
+                    "answer": {"functions": [{"file": "a.py", "name": "bug"}]},
+                    "turns": 3,
+                    "usage": {"prompt_tokens": 900, "completion_tokens": 150},
+                    "initial_top_k": ["a.py::bug", "b.py::ok"],
+                    "initial_band": "high",
+                }
+            },
+        }
+    )
+    assert anchoring_report["conditions"]["calibrated_tool"]["hit_rate"] == 1.0
+    assert "calibrated_tool_vs_none" in anchoring_report["comparisons"]
+
+    cal = t2.fit_platt_calibration(
+        [0.9, 0.85, 0.8, 0.75, 0.7, 0.25, 0.2, 0.15, 0.1, 0.05],
+        [1, 1, 1, 1, 1, 0, 0, 0, 0, 0],
+    )
+    assert cal["n"] == 10
+    assert cal["calibrated_brier"] <= cal["raw_brier"] + 1e-6
+
+    for rel in (
+        "cluster/research/listwise_vllm.sbatch",
+        "cluster/research/anchoring_agent.sbatch",
+        "cluster/research/tier2_calibration.sbatch",
+        "cluster/research/submit_all.sh",
+    ):
+        raw = (ROOT / rel).read_bytes()
+        assert b"\r\n" not in raw, f"{rel} has CRLF line endings; Slurm requires LF"
+        assert raw.startswith(b"#!/"), f"{rel} missing shebang"
