@@ -16,6 +16,8 @@ export interface RepoInfo {
   timings: { loadMs: number; indexMs: number };
   /** Set while a long load is still running: search covers the files parsed so far. */
   partial?: { filesDone: number; filesTotal: number };
+  /** True when loaded with a private GitHub token (kept out of analytics, cache, and GPU server). */
+  private?: boolean;
 }
 
 /** A search hit, flattened for postMessage (structured clone). */
@@ -34,6 +36,8 @@ export interface WireHit {
   /** For the top results: evidence groups and what each added to the score, largest first. */
   why?: [string, number][];
   before?: number;
+  callers?: string[];
+  callees?: string[];
 }
 
 export type Backend = "webgpu" | "wasm";
@@ -49,8 +53,15 @@ export interface WireFile {
 /** Which ranker produced a result list: see web/src/engine/rank.ts. */
 export type RankStage = "instant" | "semantic" | "rerank" | "server";
 
+export interface LocalFileEntry {
+  path: string;
+  text: string;
+  size: number;
+}
+
 export type ToWorker =
-  | { type: "load"; input: string; includeTests: boolean; gpu: boolean }
+  | { type: "load"; input: string; includeTests: boolean; gpu: boolean; token?: string }
+  | { type: "load-local"; name: string; files: LocalFileEntry[]; includeTests: boolean; gpu: boolean }
   | { type: "cancel" }
   | { type: "warm" }
   | { type: "search"; id: number; query: string; semantic: boolean; server: boolean; k: number }
@@ -61,7 +72,7 @@ export type FromWorker =
   | { type: "loaded"; info: RepoInfo }
   | { type: "partial"; info: RepoInfo }
   | { type: "error"; message: string; cancelled: boolean }
-  | { type: "results"; id: number; stage: RankStage; hits: WireHit[]; files?: WireFile[]; terms: string[]; ms: number; computed?: number; stored?: number; confidence?: number }
+  | { type: "results"; id: number; stage: RankStage; hits: WireHit[]; files?: WireFile[]; terms: string[]; ms: number; computed?: number; stored?: number; confidence?: number; confidenceUncalibrated?: boolean; filters?: string[] }
   | { type: "semantic-index"; state: "building" | "ready" | "failed"; units: number; ms: number }
   | { type: "stages"; rerank: boolean; file: boolean }
   | { type: "semantic-start"; id: number }
@@ -72,5 +83,5 @@ export type FromWorker =
   | { type: "server-start"; id: number }
   | { type: "server-skip"; id: number }
   | { type: "server-error"; id: number; message: string; permanent: boolean }
-  /** Every indexed file with its number of functions and classes, for the repository map. */
-  | { type: "map"; files: [path: string, units: number][] };
+  /** Every indexed file with its number of functions and classes, plus cross-file call edges for the repository map. */
+  | { type: "map"; files: [path: string, units: number][]; edges?: [from: string, to: string, count: number][] };

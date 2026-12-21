@@ -391,3 +391,66 @@ def test_vectorized_tree_scores_match_the_reference():
             rtol=1e-9,
             atol=1e-9,
         )
+
+
+@pytest.mark.skipif(NODE is None, reason="needs Node 24 and `npm ci` in web/")
+def test_js_universal_chunker_matches_python():
+    """Python `universal.py` and TypeScript `universal.ts` must produce identical Tier-2/3 chunks."""
+    samples = [
+        {
+            "path": "src/gateway.cpp",
+            "source": "class Gateway {\npublic:\n  bool authorize(int n) {\n    return validate(n);\n  }\n};\nint helper(int a) {\n  return a + 1;\n}\n",
+        },
+        {
+            "path": "src/Order.cs",
+            "source": "using System;\npublic class OrderService {\n  public void Process(int id) {\n    Validate(id);\n  }\n}\n",
+        },
+        {
+            "path": "src/Router.kt",
+            "source": "class Router {\n  fun dispatch(p: String): Boolean {\n    return true\n  }\n}\n",
+        },
+        {
+            "path": "Sources/Client.swift",
+            "source": "struct Client {\n  func send() -> Bool {\n    return true\n  }\n}\n",
+        },
+        {
+            "path": "lib/billing.rb",
+            "source": "class Billing\n  def charge(x)\n    apply_tax(x)\n  end\nend\n",
+        },
+        {
+            "path": "src/Controller.php",
+            "source": "<?php\nclass UserController {\n  public function login($req) {\n    return verify($req);\n  }\n}\n",
+        },
+        {
+            "path": "lib/cache.ex",
+            "source": "defmodule CacheStore do\n  def fetch(key) do\n    lookup(key)\n  end\nend\n",
+        },
+        {
+            "path": "contracts/Vault.sol",
+            "source": "contract Vault {\n  function withdraw(uint x) external {\n    transfer(x);\n  }\n}\n",
+        },
+        {
+            "path": "src/Button.vue",
+            "source": "<template><button /></template>\n<script setup>\nfunction handleClick() {\n  emitClick();\n}\n</script>\n",
+        },
+        {
+            "path": "config.yaml",
+            "source": "server:\n  port: 8080\n  retry_limit: 5\n",
+        },
+    ]
+    out = subprocess.run(
+        [NODE, str(ROOT / "tests/js/universal_chunk.mjs")],
+        input=json.dumps(samples),
+        capture_output=True,
+        check=True,
+        text=True,
+        encoding="utf-8",
+    ).stdout
+    js = json.loads(out)
+    for item in samples:
+        py_chunks = [
+            {"qualname": c.qualname, "kind": c.kind, "line": c.start_line, "text": c.text}
+            for c in chunk_file(item["source"].encode("utf-8"), item["path"])
+            if c.kind != MODULE and c.text.strip()
+        ]
+        assert js[item["path"]] == py_chunks, item["path"]

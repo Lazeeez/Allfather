@@ -2,15 +2,18 @@
 // All heavy work runs here, off the main thread: downloading, Tree-sitter parsing, indexing
 // and the embedding model. The page stays responsive even while indexing django.
 import { BM25 } from "../engine/bm25.ts";
+import { buildCallGraph, type CallGraph } from "../engine/callgraph.ts";
+import { parseBrowserQuery, unitMatchesFilter } from "../engine/filters.ts";
 import { encodePath } from "../engine/github.ts";
 import type { Lang } from "../engine/languages-rules.ts";
-import { type Listing, type LoadedRepo, LoadError, type Parsing, type RepoCache, inlineParsing, loadRepo } from "../engine/repo.ts";
+import { type Listing, type LoadedRepo, LoadError, type LocalSourceFile, type Parsing, type RepoCache, inlineParsing, loadLocalRepo, loadRepo } from "../engine/repo.ts";
 import { type Candidate, explain, type FileCandidate, type RankerModel, rankFiles, rankUnits, rerankStage, type Similarity, type Stage, signals } from "../engine/rank.ts";
 import { issueFields } from "../engine/mentions.ts";
 import { type Embed, SEMANTIC, unitText } from "../engine/semantic.ts";
-import { blend, forServer, serverLanguage, servedLanguage, SERVER, SERVER_WEIGHTS, ServerUnavailable, serverScores, SKIP_LANGUAGE_MODEL } from "../engine/server.ts";
+import { blend, forServerUniversal, serverLanguage, SERVER, SERVER_WEIGHTS, ServerUnavailable, serverScores, SKIP_LANGUAGE_MODEL } from "../engine/server.ts";
 import { confidence, confidenceFeatures, type ConfidenceModel } from "../engine/confidence.ts";
 import { embedText, parseStaticModel, type StaticModel } from "../engine/static.ts";
+import { extractUniversalMentions, languageTier } from "../engine/universal.ts";
 import type { Unit } from "../engine/types.ts";
 import rankerUrl from "../assets/ranker.json?url";
 import staticUrl from "../assets/static-model.bin?url";
@@ -48,9 +51,11 @@ const state = {
   index: null as BM25 | null,
   model: null as Promise<(job: Job) => Embed> | null,
   ranker: null as Promise<RankerModel> | null,
-  static: null as Promise<{ model: StaticModel; buffer: ArrayBuffer }> | null,
+  static: null as Promise<{ model: StaticModel; buffer: ArrayBufferLike }> | null,
   /** Static embeddings of every unit of `index`, once the background build finishes. */
   sem: null as { index: BM25; vectors: Float32Array; dim: number } | null,
+  /** Lightweight call graph over `index.units`, built lazily on demand. */
+  graph: null as { index: BM25; cg: CallGraph } | null,
   controller: null as AbortController | null,
   server: null as AbortController | null,
   latest: 0,
@@ -69,14 +74,28 @@ const getParsing = () => (parsing ??= Promise.resolve(getPool()).then((p) => p ?
 const staticModel = () =>
   (state.static ??= fetch(staticUrl)
     .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(`static model: HTTP ${r.status}`))))
-    .then(async (buffer) => {
-      await getPool()?.loadStatic(buffer.slice(0));
+    .then(async (raw) => {
+      let buffer: ArrayBufferLike = raw;
+      if (self.crossOriginIsolated && typeof SharedArrayBuffer !== "undefined") {
+        const shared = new SharedArrayBuffer(raw.byteLength);
+        new Uint8Array(shared).set(new Uint8Array(raw));
+        buffer = shared;
+      }
+      const isShared = typeof SharedArrayBuffer !== "undefined" && buffer instanceof SharedArrayBuffer;
+      await getPool()?.loadStatic(isShared ? buffer : buffer.slice(0));
       return { model: parseStaticModel(buffer), buffer };
     })
     .catch((err) => {
       state.static = null;
       throw err;
     }));
+
+function callGraphFor(index: BM25): CallGraph {
+  if (state.graph?.index === index) return state.graph.cg;
+  const cg = buildCallGraph(index.units);
+  state.graph = { index, cg };
+  return cg;
+}
 
 /** Embed every unit in the background; searches use the semantic stage once it is ready. */
 async function buildSemantic(index: BM25): Promise<void> {
@@ -255,9 +274,10 @@ const wire = (c: Pick<Candidate, "unit" | "score" | "bm25"> & Partial<Candidate>
 });
 const wireFile = (f: FileCandidate): WireFile => ({ path: f.path, score: f.score, functions: f.units.slice(0, 4).map(wire), count: f.units.length });
 
-async function load(input: string, includeTests: boolean, gpu: boolean): Promise<void> {
+async function load(input: string, includeTests: boolean, gpu: boolean, token?: string): Promise<void> {
   state.controller = new AbortController();
   indexed = false;
+  const isPrivate = !!token?.trim();
   ranker().catch(() => {}); // fetched while the repository downloads
   staticModel().catch(() => {});
   try {
@@ -266,20 +286,22 @@ async function load(input: string, includeTests: boolean, gpu: boolean): Promise
     const repo = await loadRepo(await getParsing(), input, {
       includeTests,
       languages,
+      universal: true,
+      token,
       cache: repoCache,
       signal: state.controller.signal,
       progress: (phase, done, total) => post({ type: "progress", phase, done, total }),
-      archive: ARCHIVE_PROXY ? (owner, name, ref) => `${ARCHIVE_PROXY}/${owner}/${name}/${encodePath(ref)}` : undefined,
+      archive: ARCHIVE_PROXY && !isPrivate ? (owner, name, ref) => `${ARCHIVE_PROXY}/${owner}/${name}/${encodePath(ref)}` : undefined,
       partial: (units, counts, filesDone, filesTotal, where) => {
         if (state.controller?.signal.aborted) return;
         state.index = new BM25(units, { counts });
         indexed = true;
-        if (warmPending) warmServer();
+        if (warmPending && !isPrivate) warmServer();
         post({
           type: "partial",
           info: {
             ...where, via: "", sha: null, files: filesTotal, units: units.length, notes: [], fromCache: false,
-            timings: { loadMs: 0, indexMs: 0 }, partial: { filesDone, filesTotal },
+            timings: { loadMs: 0, indexMs: 0 }, partial: { filesDone, filesTotal }, private: isPrivate || undefined,
           },
         });
       },
@@ -288,9 +310,10 @@ async function load(input: string, includeTests: boolean, gpu: boolean): Promise
     state.index = repo.index;
     indexed = true;
     state.sem = null;
+    state.graph = null;
     const { index: _index, units, ...info } = repo;
-    post({ type: "loaded", info: { ...info, units: units.length } });
-    if (warmPending) warmServer();
+    post({ type: "loaded", info: { ...info, units: units.length, private: isPrivate || undefined } });
+    if (warmPending && !isPrivate) warmServer();
     const served = serverLanguage(units.map((u) => u.path));
     void buildSemantic(repo.index);
     void ranker().then((m) => {
@@ -298,7 +321,7 @@ async function load(input: string, includeTests: boolean, gpu: boolean): Promise
       // Warm the rerank model while the visitor reads the first results, if it is used at all:
       // not on a Data Saver connection, and not when the GPU reranker will answer instead.
       const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
-      if (m.rerank && !saveData && !(gpu && rerankServer && served && SKIP_LANGUAGE_MODEL.has(served))) embedder().catch(() => {});
+      if (m.rerank && !saveData && !(!isPrivate && gpu && rerankServer && served && SKIP_LANGUAGE_MODEL.has(served))) embedder().catch(() => {});
     }, () => {});
     void trimVectors(); // keep stored embeddings within budget
   } catch (err) {
@@ -310,20 +333,55 @@ async function load(input: string, includeTests: boolean, gpu: boolean): Promise
   }
 }
 
-/** File paths and unit counts of the loaded index, for the repository map. */
+/** File paths, unit counts, and cross-file call edges of the loaded index, for the repository map. */
 function postMap() {
+  const index = state.index;
   const counts = new Map<string, number>();
-  for (const u of state.index?.units ?? []) counts.set(u.path, (counts.get(u.path) ?? 0) + 1);
-  post({ type: "map", files: [...counts] });
+  for (const u of index?.units ?? []) counts.set(u.path, (counts.get(u.path) ?? 0) + 1);
+  const edges = index ? callGraphFor(index).fileEdges().slice(0, 300) : undefined;
+  post({ type: "map", files: [...counts], edges });
 }
 
-/** The top `k` on the wire, the first ten with their explanations. */
-function explained(stage: Stage, all: Candidate[], k: number) {
+/** The top `k` on the wire, the first ten with their explanations and call-graph neighbors. */
+function explained(stage: Stage, all: Candidate[], k: number, index: BM25 | null = state.index) {
   const hits = all.slice(0, k).map(wire);
   explain(stage, all.slice(0, 10), all).forEach((why, i) => {
     hits[i].why = why;
   });
+  if (index) {
+    const cg = callGraphFor(index);
+    for (let i = 0; i < Math.min(10, hits.length); i++) {
+      const callers = cg.callers(hits[i].id, 5);
+      const callees = cg.callees(hits[i].id, 5);
+      if (callers.length) hits[i].callers = callers;
+      if (callees.length) hits[i].callees = callees;
+    }
+  }
   return hits;
+}
+
+/** Reorder file results after MiniLM or GPU reranking so the Files tab stays aligned with Functions. */
+function rerankFiles(candidates: readonly Candidate[], priorFiles: WireFile[] | undefined): WireFile[] | undefined {
+  if (!candidates.length) return priorFiles;
+  const priorRank = new Map((priorFiles ?? []).map((f, i) => [f.path, i]));
+  const byPath = new Map<string, { path: string; bestRank: number; units: WireHit[]; count: number }>();
+  candidates.forEach((c, idx) => {
+    let entry = byPath.get(c.unit.path);
+    if (!entry) {
+      entry = { path: c.unit.path, bestRank: idx, units: [], count: 0 };
+      byPath.set(c.unit.path, entry);
+    }
+    if (entry.units.length < 4) entry.units.push(wire(c));
+    entry.count++;
+  });
+  return [...byPath.values()]
+    .map((f) => {
+      const pr = priorRank.get(f.path);
+      const score = -Math.log1p(f.bestRank) + (pr !== undefined ? -0.35 * Math.log1p(pr) : -1.5);
+      return { path: f.path, score, functions: f.units, count: f.count };
+    })
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 10);
 }
 
 async function search(id: number, query: string, semantic: boolean, server: boolean, k: number): Promise<void> {
@@ -332,37 +390,85 @@ async function search(id: number, query: string, semantic: boolean, server: bool
   const index = state.index;
   if (!index) return;
   const t0 = performance.now();
+  const bq = parseBrowserQuery(query);
+  const activeQuery = bq.hasFilters ? bq.freeText : query;
+  const filterBadges = bq.hasFilters ? bq.badges : undefined;
+
+  // Filter-only or /regex/-only query with no free-text terms: scan matching units directly.
+  if (bq.hasFilters && !activeQuery.trim()) {
+    const matchedUnits = index.units.filter((u) => unitMatchesFilter(u, bq));
+    const cg = callGraphFor(index);
+    const hits: WireHit[] = matchedUnits.slice(0, k).map((u, idx) => {
+      const h: WireHit = {
+        id: u.id, path: u.path, qualname: u.qualname, kind: u.kind, line: u.line, text: u.text,
+        score: matchedUnits.length - idx, bm25: 1, semantic: null, reasons: bq.regexRaw ? [`matches ${bq.regexRaw}`] : ["matches filter"],
+      };
+      if (idx < 10) {
+        const callers = cg.callers(u.id, 5);
+        const callees = cg.callees(u.id, 5);
+        if (callers.length) h.callers = callers;
+        if (callees.length) h.callees = callees;
+      }
+      return h;
+    });
+    post({ type: "results", id, stage: "instant", hits, terms: [], ms: performance.now() - t0, filters: filterBadges });
+    return;
+  }
+
   const model = await ranker().catch(() => null);
   if (id !== state.latest) return;
   if (!model) {
     // Without the learned ranker (it failed to download), plain BM25 still works.
-    const kw = index.search(query, k);
-    post({ type: "results", id, stage: "instant", hits: kw.hits.map((h) => wire({ ...h, bm25: h.score })), terms: kw.terms, ms: performance.now() - t0 });
+    const kw = index.search(activeQuery, bq.hasFilters ? Math.max(k * 5, 200) : k);
+    const filteredKw = bq.hasFilters ? kw.hits.filter((h) => unitMatchesFilter(h.unit, bq)).slice(0, k) : kw.hits;
+    post({
+      type: "results", id, stage: "instant", hits: filteredKw.map((h) => wire({ ...h, bm25: h.score })),
+      terms: kw.terms, ms: performance.now() - t0, filters: filterBadges,
+    });
     return;
   }
-  const sim = await similarity(index, query);
+  const sim = await similarity(index, activeQuery);
   if (id !== state.latest) return;
   const semanticStage = sim ? model.semantic : undefined;
   const stage = semanticStage ?? model.instant;
-  const sig = signals(index, query, semanticStage ? sim : undefined, !!model.meta.multilang);
-  const ranked = rankUnits(index, model, stage, sig);
-  const files = semanticStage && model.file ? rankFiles(index, model.file, stage, sig, ranked).slice(0, 10).map(wireFile) : undefined;
-  const sure = semanticStage ? await confidenceOf(ranked.candidates, semanticStage.features, query) : undefined;
+  const sig = signals(index, activeQuery, semanticStage ? sim : undefined, !!model.meta.multilang);
+  const um = extractUniversalMentions(activeQuery);
+  if (um.frames.length || um.paths.length) {
+    for (const [p, fn] of um.frames) {
+      sig.m.framePaths.push(p);
+      if (fn) sig.m.frameNames.add(fn);
+    }
+    if (!sig.m.lastFrame && um.frames.length) sig.m.lastFrame = um.frames[um.frames.length - 1];
+    for (const p of um.paths) if (!sig.m.pyPaths.includes(p)) sig.m.pyPaths.push(p);
+  }
+  const rawRanked = rankUnits(index, model, stage, sig);
+  const ranked = bq.hasFilters
+    ? { ...rawRanked, candidates: rawRanked.candidates.filter((c) => unitMatchesFilter(c.unit, bq)) }
+    : rawRanked;
+  const files = semanticStage && model.file
+    ? (bq.hasFilters
+      ? rerankFiles(ranked.candidates, undefined)
+      : rankFiles(index, model.file, stage, sig, ranked).slice(0, 10).map(wireFile))
+    : undefined;
+  const sure = !bq.hasFilters && semanticStage ? await confidenceOf(ranked.candidates, semanticStage.features, activeQuery) : undefined;
+  const top5 = ranked.candidates.slice(0, 5);
+  const confidenceUncalibrated = top5.length > 0 && top5.filter((c) => languageTier(c.unit.path) > 1).length > top5.length / 2;
   if (id !== state.latest) return;
   post({
-    type: "results", id, stage: semanticStage ? "semantic" : "instant", hits: explained(stage, ranked.candidates, k),
-    files, terms: ranked.terms, ms: performance.now() - t0, confidence: sure,
+    type: "results", id, stage: semanticStage ? "semantic" : "instant", hits: explained(stage, ranked.candidates, k, index),
+    files, terms: ranked.terms, ms: performance.now() - t0, confidence: sure, confidenceUncalibrated, filters: filterBadges,
   });
   // The rerank stage was trained on the semantic stage's candidates.
   if (!semantic || !model.rerank || !semanticStage || ranked.candidates.length < 2) return;
-  const lang = forServer(ranked.candidates.map((c) => c.unit.path));
+  const lang = forServerUniversal(ranked.candidates.map((c) => c.unit.path));
   if (server && rerankServer && !lang) post({ type: "server-skip", id });
-  const gpu = server && rerankServer && lang ? askServer(id, query, ranked.candidates) : null;
-  const weight = lang ? SERVER_WEIGHTS[lang] : 1;
+  const gpu = server && rerankServer && lang ? askServer(id, activeQuery, ranked.candidates) : null;
+  const weight = lang ? (SERVER_WEIGHTS[lang] ?? 2) : 2;
   const skip = !!lang && SKIP_LANGUAGE_MODEL.has(lang);
-  if (gpu && skip && ((await serverStage(id, gpu, stage, ranked.candidates, files, ranked.terms, k, weight, sure)) || id !== state.latest)) return;
+  if (gpu && skip && ((await serverStage(id, gpu, stage, ranked.candidates, files, ranked.terms, k, weight, sure, confidenceUncalibrated, filterBadges)) || id !== state.latest)) return;
   let final = ranked.candidates;
   let finalStage: Stage = stage;
+  let finalFiles = files;
   try {
     const bind = await embedder();
     if (id !== state.latest) return;
@@ -382,11 +488,12 @@ async function search(id: number, query: string, semantic: boolean, server: bool
       }
       return out;
     };
-    const hits = await rerankStage(model, ranked, embed, unitText, query);
+    const hits = await rerankStage(model, ranked, embed, unitText, activeQuery);
     if (id !== state.latest) return;
+    finalFiles = rerankFiles(hits, files);
     post({
-      type: "results", id, stage: "rerank", hits: explained(model.rerank, hits, k), files, terms: ranked.terms,
-      ms: performance.now() - t1, computed: units.computed, stored: units.stored, confidence: sure,
+      type: "results", id, stage: "rerank", hits: explained(model.rerank, hits, k, index), files: finalFiles, terms: ranked.terms,
+      ms: performance.now() - t1, computed: units.computed, stored: units.stored, confidence: sure, confidenceUncalibrated, filters: filterBadges,
     });
     final = hits;
     finalStage = model.rerank;
@@ -394,7 +501,7 @@ async function search(id: number, query: string, semantic: boolean, server: bool
     if (err instanceof Superseded) return;
     post({ type: "semantic-error", id, message: err instanceof Error ? err.message : String(err) });
   }
-  if (gpu && !skip && id === state.latest) await serverStage(id, gpu, finalStage, final, files, ranked.terms, k, weight, sure);
+  if (gpu && !skip && id === state.latest) await serverStage(id, gpu, finalStage, final, finalFiles, ranked.terms, k, weight, sure, confidenceUncalibrated, filterBadges);
 }
 
 interface ServerJob {
@@ -421,7 +528,7 @@ function askServer(id: number, query: string, candidates: Candidate[]): ServerJo
   return job;
 }
 
-async function serverStage(id: number, job: ServerJob, stage: Stage, order: Candidate[], files: WireFile[] | undefined, terms: string[], k: number, weight: number, sure?: number): Promise<boolean> {
+async function serverStage(id: number, job: ServerJob, stage: Stage, order: Candidate[], files: WireFile[] | undefined, terms: string[], k: number, weight: number, sure?: number, confidenceUncalibrated?: boolean, filters?: string[]): Promise<boolean> {
   try {
     const byRow = await job.scores;
     if (id !== state.latest) return false;
@@ -436,7 +543,8 @@ async function serverStage(id: number, job: ServerJob, stage: Stage, order: Cand
       const was = prior.get(blended[i].row);
       if (was != null && was !== i + 1) h.before = was;
     });
-    post({ type: "results", id, stage: "server", hits, files, terms, ms: performance.now() - job.sent, confidence: sure });
+    const updatedFiles = rerankFiles(blended, files);
+    post({ type: "results", id, stage: "server", hits, files: updatedFiles, terms, ms: performance.now() - job.sent, confidence: sure, confidenceUncalibrated, filters });
     return true;
   } catch (err) {
     if (err instanceof Superseded || id !== state.latest || job.controller.signal.aborted) return false;
@@ -455,15 +563,67 @@ let indexed = false;
 function warmServer(): void {
   if (!rerankServer || Date.now() - lastWarm < 60_000) return;
   warmPending = !indexed || !state.index;
-  if (warmPending || !servedLanguage(state.index!.units.map((u) => u.path))) return;
+  if (warmPending || !forServerUniversal(state.index!.units.map((u) => u.path))) return;
   lastWarm = Date.now();
   void fetch(`${rerankServer}/warm`, { method: "POST" }).then((r) => {
     if (r.status === 501 || r.status === 404) rerankServer = null;
   }).catch(() => {});
 }
 
+async function loadLocal(name: string, files: LocalSourceFile[], includeTests: boolean, gpu: boolean): Promise<void> {
+  state.controller = new AbortController();
+  indexed = false;
+  ranker().catch(() => {});
+  staticModel().catch(() => {});
+  try {
+    const model = await ranker().catch(() => null);
+    const languages = new Set<Lang>((model?.meta.languages as Lang[] | undefined) ?? ["python"]);
+    const repo = await loadLocalRepo(await getParsing(), name, files, {
+      includeTests,
+      languages,
+      universal: true,
+      cache: repoCache,
+      signal: state.controller.signal,
+      progress: (phase, done, total) => post({ type: "progress", phase, done, total }),
+      partial: (units, counts, filesDone, filesTotal, where) => {
+        if (state.controller?.signal.aborted) return;
+        state.index = new BM25(units, { counts });
+        indexed = true;
+        post({
+          type: "partial",
+          info: {
+            ...where, via: "local folder", sha: null, files: filesTotal, units: units.length, notes: [], fromCache: false,
+            timings: { loadMs: 0, indexMs: 0 }, partial: { filesDone, filesTotal },
+          },
+        });
+      },
+    });
+    state.repo = repo;
+    state.index = repo.index;
+    indexed = true;
+    state.sem = null;
+    state.graph = null;
+    const { index: _index, units, ...info } = repo;
+    post({ type: "loaded", info: { ...info, units: units.length } });
+    const served = serverLanguage(units.map((u) => u.path));
+    void buildSemantic(repo.index);
+    void ranker().then((m) => {
+      post({ type: "stages", rerank: !!m.rerank, file: !!m.file });
+      const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData;
+      if (m.rerank && !saveData && !(gpu && rerankServer && served && SKIP_LANGUAGE_MODEL.has(served))) embedder().catch(() => {});
+    }, () => {});
+    void trimVectors();
+  } catch (err) {
+    state.index = state.repo?.index ?? null;
+    indexed = true;
+    warmPending = false;
+    post({ type: "error", message: err instanceof Error ? err.message : String(err), cancelled: err instanceof LoadError && err.cancelled });
+  }
+}
+
 self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
-  if (data.type === "load") void load(data.input, data.includeTests, data.gpu);
+  if (data.type === "load") void load(data.input, data.includeTests, data.gpu, data.token);
+  else if (data.type === "load-local") void loadLocal(data.name, data.files, data.includeTests, data.gpu);
   else if (data.type === "warm") warmServer();
   else if (data.type === "cancel") state.controller?.abort();
   else if (data.type === "map") postMap();

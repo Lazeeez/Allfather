@@ -11,6 +11,8 @@ import { githubApi, githubUrl, issueNumber, parseRepo } from "../engine/github.t
 import { feedbackEnabled, newSession, type QuerySource, recordSearch, recordVote } from "../lib/feedback.ts";
 import { type Results, useSearchWorker } from "../hooks/useSearchWorker.ts";
 import { highlightCode, matchedTerms } from "../lib/highlight.ts";
+import { buildContextPack } from "../lib/contextPack.ts";
+import { detectAnyLanguage } from "../engine/universal.ts";
 import { shareCard } from "../lib/shareCard.ts";
 import { useFlip } from "../lib/flip.ts";
 import { reducedMotion } from "../lib/motion.ts";
@@ -19,7 +21,7 @@ import { href, searchHref, replaceUrl } from "../lib/router.ts";
 import { useLazy } from "../lib/lazy.ts";
 import { load, save } from "../lib/storage.ts";
 import { duration } from "../lib/format.ts";
-import type { RankStage, RepoInfo, WireFile, WireHit } from "../worker/protocol.ts";
+import type { LocalFileEntry, RankStage, RepoInfo, WireFile, WireHit } from "../worker/protocol.ts";
 
 const PRESETS: Record<string, string[]> = {
   "psf/requests": [
@@ -135,8 +137,8 @@ function Vote({ hit, rank, info, rating }: { hit: WireHit; rank: number; info: R
   );
 }
 
-function HitRow({ hit, rank, info, terms, open, onToggle, rating, onSave }: {
-  hit: WireHit; rank: number; info: RepoInfo; terms: readonly string[]; open: boolean; onToggle: () => void; rating: Rating | null; onSave: () => void;
+function HitRow({ hit, rank, info, terms, open, onToggle, rating, onSave, onJumpSymbol }: {
+  hit: WireHit; rank: number; info: RepoInfo; terms: readonly string[]; open: boolean; onToggle: () => void; rating: Rating | null; onSave: () => void; onJumpSymbol?: (symbolId: string) => void;
 }) {
   const termSet = useMemo(() => new Set(terms), [terms]);
   const matched = useMemo(() => matchedTerms(`${hit.qualname}\n${hit.text}\n${hit.path}`, terms), [hit, terms]);
@@ -168,12 +170,44 @@ function HitRow({ hit, rank, info, terms, open, onToggle, rating, onSave }: {
         {matched.slice(0, 5).map(([t, c]) => <span class="term" key={t}>{t}{c > 1 ? ` ×${c}` : ""}</span>)}
         <span class="hit-actions">
           <button class="link-btn" type="button" onClick={copy} title="Copy path:line (c)">{copied ? "Copied ✓" : "Copy path"}</button>
-          <a class="gh-link" href={githubUrl(info.repo, sourceReference(info), hit)} target="_blank" rel="noopener" title="Open on GitHub (o)">Open on GitHub ↗</a>
+          {info.via !== "local folder" && (
+            <a class="gh-link" href={githubUrl(info.repo, sourceReference(info), hit)} target="_blank" rel="noopener" title="Open on GitHub (o)">Open on GitHub ↗</a>
+          )}
           <button class="link-btn" type="button" disabled={!info.sha || !!info.partial} onClick={onSave}>Add to investigation</button>
           {rating && rank <= 10 && <Vote hit={hit} rank={rank} info={info} rating={rating} />}
         </span>
       </div>
-      {open && <RecentChange repo={info.repo} reference={sourceReference(info)} path={hit.path} />}
+      {open && info.via !== "local folder" && !info.private && <RecentChange repo={info.repo} reference={sourceReference(info)} path={hit.path} />}
+      {open && (hit.callers?.length || hit.callees?.length) && (
+        <div class="why" aria-label="Call graph neighbors">
+          {hit.callers && hit.callers.length > 0 && (
+            <>
+              <span class="muted small">Callers:</span>
+              {hit.callers.slice(0, 4).map((cid) => {
+                const label = cid.includes("::") ? cid.split("::")[1] : cid;
+                return (
+                  <button key={cid} type="button" class="chip" title={`Search caller ${cid}`} onClick={() => onJumpSymbol?.(cid)}>
+                    ← {label}
+                  </button>
+                );
+              })}
+            </>
+          )}
+          {hit.callees && hit.callees.length > 0 && (
+            <>
+              <span class="muted small">Callees:</span>
+              {hit.callees.slice(0, 4).map((cid) => {
+                const label = cid.includes("::") ? cid.split("::")[1] : cid;
+                return (
+                  <button key={cid} type="button" class="chip" title={`Search callee ${cid}`} onClick={() => onJumpSymbol?.(cid)}>
+                    → {label}
+                  </button>
+                );
+              })}
+            </>
+          )}
+        </div>
+      )}
       {open && hit.why && hit.why.length > 0 && <WhyBars why={hit.why} rank={rank} />}
       {open && <CodeBlock hit={hit} terms={termSet} />}
     </li>
@@ -207,7 +241,9 @@ function FileRows({ hits, ranked, info }: { hits: WireHit[]; ranked?: WireFile[]
           </div>
           <div class="funcs">
             {f.funcs.slice(0, 4).map((h) => (
-              <a key={h.id} href={githubUrl(info.repo, sourceReference(info), h)} target="_blank" rel="noopener">{h.qualname}</a>
+              info.via === "local folder"
+                ? <span key={h.id} class="muted small">{h.qualname}</span>
+                : <a key={h.id} href={githubUrl(info.repo, sourceReference(info), h)} target="_blank" rel="noopener">{h.qualname}</a>
             ))}
           </div>
         </li>
@@ -220,7 +256,7 @@ function FileRows({ hits, ranked, info }: { hits: WireHit[]; ranked?: WireFile[]
  * Results are keyboard-navigable: j/k or arrows move, Enter expands, o opens on GitHub, c
  * copies the path. Ten show at first; the ranker returns up to fifty.
  */
-function ResultList({ results, info, view, rating, onSave }: { results: Results; info: RepoInfo; view: "functions" | "files"; rating: Rating | null; onSave: (hit: WireHit, rank: number) => void }) {
+function ResultList({ results, info, view, rating, onSave, onJumpSymbol }: { results: Results; info: RepoInfo; view: "functions" | "files"; rating: Rating | null; onSave: (hit: WireHit, rank: number) => void; onJumpSymbol?: (symbolId: string) => void }) {
   const [opened, setOpened] = useState<{ of: Results | null; ids: Set<string> }>({ of: null, ids: new Set() });
   const [more, setMore] = useState<{ of: Results | null; n: number }>({ of: null, n: 10 });
   const openIds = opened.of === results ? opened.ids : new Set(results.hits.slice(0, 1).map((h) => h.id));
@@ -262,7 +298,7 @@ function ResultList({ results, info, view, rating, onSave }: { results: Results;
       )}
       <ol class="hits" aria-live="polite" ref={list} onKeyDown={onKey}>
         {results.hits.slice(0, shown).map((h, i) => (
-          <HitRow key={h.id} hit={h} rank={i + 1} info={info} terms={results.terms} open={openIds.has(h.id)} onToggle={() => toggle(h.id)} rating={rating} onSave={() => onSave(h, i + 1)} />
+          <HitRow key={h.id} hit={h} rank={i + 1} info={info} terms={results.terms} open={openIds.has(h.id)} onToggle={() => toggle(h.id)} rating={rating} onSave={() => onSave(h, i + 1)} onJumpSymbol={onJumpSymbol} />
         ))}
       </ol>
       {results.hits.length > shown && (
@@ -327,7 +363,29 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   const [recent, setRecent] = useState<string[]>(() => load("recentRepos", []));
   const [issues, setIssues] = useState<GitIssue[] | "loading" | string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [packCopied, setPackCopied] = useState(false);
+  const [showToken, setShowToken] = useState(false);
+  const [token, setToken] = useState<string>(() => {
+    try { return sessionStorage.getItem("allfather_gh_pat") ?? ""; } catch { return ""; }
+  });
+  const [keepTokenSession, setKeepTokenSession] = useState<boolean>(() => {
+    try { return !!sessionStorage.getItem("allfather_gh_pat"); } catch { return false; }
+  });
+  const updateToken = (next: string, keep = keepTokenSession) => {
+    setToken(next);
+    try {
+      if (keep && next.trim()) sessionStorage.setItem("allfather_gh_pat", next.trim());
+      else sessionStorage.removeItem("allfather_gh_pat");
+    } catch { /* sessionStorage unavailable */ }
+  };
+  const folderInput = useRef<HTMLInputElement>(null);
+  const localCache = useRef<{ name: string; files: LocalFileEntry[] } | null>(null);
+  const dirHandleRef = useRef<unknown>(null);
+  const [hasDirHandle, setHasDirHandle] = useState(false);
+  const hitSources = useRef<Map<string, string>>(new Map());
   const info = w.info;
+  const isLocal = info?.via === "local folder";
+  const isPrivate = isLocal || !!info?.private || !!token.trim();
   const [showMap, setShowMap] = useState(false);
   const mapModule = useLazy(() => import("../components/RepoMap.tsx"), showMap);
   const RepoMap = mapModule?.default;
@@ -349,7 +407,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     setIssues(null);
     loadingInput.current = input.trim().toLowerCase();
     loadedTests.current = tests;
-    w.load(input, tests);
+    w.load(input, tests, token.trim() || undefined);
   };
 
   const importIssue = (repoInputText: string, issue: string) => {
@@ -363,7 +421,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     const url = `https://github.com/${repo}/issues/${issue}`;
     issuePending.current = true;
     setIssueNote({ text: `Fetching issue #${issue} from GitHub…`, url: null });
-    githubApi(`/repos/${repo}/issues/${issue}`)
+    githubApi(`/repos/${repo}/issues/${issue}`, token.trim() || undefined)
       .then((r) => (r.ok ? (r.json() as Promise<GitIssue>) : Promise.reject(new Error(String(r.status)))))
       .then((i) => {
         issuePending.current = false;
@@ -395,18 +453,23 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
 
   // A repository finished loading: remember it and offer an example query.
   useEffect(() => {
-    if (!info) return;
+    if (!info || info.via === "local folder" || info.private) return;
     const list = [info.repo, ...recent.filter((r) => r.toLowerCase() !== info.repo.toLowerCase())].slice(0, 6);
     setRecent(list);
     save("recentRepos", list);
     if (!query && !issuePending.current && PRESETS[info.repo]) setQuery(PRESETS[info.repo][0], "preset");
   }, [info]);
 
+  useEffect(() => {
+    if (!w.results) return;
+    for (const h of w.results.hits) hitSources.current.set(h.id, h.text);
+  }, [w.results]);
+
   const session = useMemo(() => newSession(), [query, info?.repo]);
-  const rating: Rating | null = feedbackEnabled && w.results ? { session, stage: w.results.stage, issue: issueUrl } : null;
+  const rating: Rating | null = feedbackEnabled && !isPrivate && w.results ? { session, stage: w.results.stage, issue: issueUrl } : null;
 
   useEffect(() => {
-    if (!feedbackEnabled || !info || info.partial || !w.results || !query.trim()) return;
+    if (!feedbackEnabled || !info || info.partial || isPrivate || !w.results || !query.trim()) return;
     const stage = w.results.stage;
     const t = setTimeout(() => {
       if (recorded.current.has(session)) return;
@@ -414,26 +477,26 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
       recordSearch(info.repo, source, stage, session);
     }, 4000);
     return () => clearTimeout(t);
-  }, [w.results, session]);
+  }, [w.results, session, isPrivate]);
 
-  useEffect(() => w.preferGpu(serverOn && semanticOn), [serverOn, semanticOn]);
+  useEffect(() => w.preferGpu(!isPrivate && serverOn && semanticOn), [isPrivate, serverOn, semanticOn]);
 
   useEffect(() => {
-    if (serverOn && semanticOn && w.serverReady) w.warm();
-  }, [w.loading, serverOn, semanticOn, w.serverReady]);
+    if (!isPrivate && serverOn && semanticOn && w.serverReady) w.warm();
+  }, [w.loading, isPrivate, serverOn, semanticOn, w.serverReady]);
 
   // The one place searches start from: typing, chips, the semantic switch and new repositories.
   useEffect(() => {
     if (!info) return;
-    const t = setTimeout(() => w.search(query, semanticOn, serverOn && semanticOn), 250);
+    const t = setTimeout(() => w.search(query, semanticOn, !isPrivate && serverOn && semanticOn), 250);
     return () => clearTimeout(t);
-  }, [query, semanticOn, serverOn, info, w.semanticIndex?.state]); // re-ranks when the semantic index is ready
+  }, [query, semanticOn, serverOn, info, isPrivate, w.semanticIndex?.state]); // re-ranks when the semantic index is ready
 
   // The address bar always holds a shareable link to what is on screen.
-  const link = info ? searchHref({ repo: info.repo }, query.trim().slice(0, 500) || undefined) : href("search");
+  const link = info && !isPrivate ? searchHref({ repo: info.repo }, query.trim().slice(0, 500) || undefined) : href("search");
   useEffect(() => {
-    if (active && info) replaceUrl(link);
-  }, [active, link]);
+    if (active && info && !isPrivate) replaceUrl(link);
+  }, [active, link, isPrivate]);
 
   // "/" jumps to the search box, as on GitHub.
   useEffect(() => {
@@ -480,9 +543,130 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   };
 
   const pick = (name: string) => {
+    localCache.current = null;
+    dirHandleRef.current = null;
+    setHasDirHandle(false);
     setRepoInput(name);
     setQuery("");
     start(name);
+  };
+
+  const LOCAL_SKIP_DIR = /(^|\/)(\.git|node_modules|\.?venv\d*|virtualenv|dist|build|out|target|__pycache__|\.cache|coverage|vendor)(\/|$)/i;
+
+  const loadDirectoryHandle = async (handle: unknown, tests = includeTests) => {
+    type FsEntry = { kind: "file" | "directory"; name: string; getFile?: () => Promise<File>; values?: () => AsyncIterable<FsEntry> };
+    const root = handle as FsEntry;
+    const candidates: { file: File; path: string }[] = [];
+    const walk = async (dir: FsEntry, prefix: string) => {
+      if (!dir.values || candidates.length >= 6000) return;
+      for await (const entry of dir.values()) {
+        if (candidates.length >= 6000) break;
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.kind === "directory") {
+          if (LOCAL_SKIP_DIR.test(rel)) continue;
+          await walk(entry, rel);
+        } else if (entry.kind === "file" && entry.getFile) {
+          if (LOCAL_SKIP_DIR.test(rel) || detectAnyLanguage(rel, true) === null) continue;
+          try {
+            const file = await entry.getFile();
+            if (file.size <= 1_000_000) candidates.push({ file, path: rel });
+          } catch { /* skip unreadable file */ }
+        }
+      }
+    };
+    await walk(root, "");
+    const entries: LocalFileEntry[] = [];
+    for (let i = 0; i < candidates.length; i += 32) {
+      const slice = candidates.slice(i, i + 32);
+      const read = await Promise.all(
+        slice.map(async (c) => {
+          try {
+            const text = await c.file.text();
+            return text.includes("\0") ? null : { path: c.path, text, size: c.file.size };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      for (const item of read) if (item) entries.push(item);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const folderName = root.name || "workspace";
+    localCache.current = { name: folderName, files: entries };
+    setIssues(null);
+    setRepoInput(`local/${folderName}`);
+    w.loadLocal(folderName, entries, tests);
+  };
+
+  const pickLocalFolder = async () => {
+    const picker = (window as Window & { showDirectoryPicker?: (opts?: { mode?: string }) => Promise<unknown> }).showDirectoryPicker;
+    if (typeof picker === "function") {
+      try {
+        const handle = await picker({ mode: "read" });
+        dirHandleRef.current = handle;
+        setHasDirHandle(true);
+        await loadDirectoryHandle(handle);
+      } catch (err) {
+        if ((err as DOMException)?.name === "AbortError") return;
+        folderInput.current?.click();
+      }
+      return;
+    }
+    folderInput.current?.click();
+  };
+
+  const openLocalFolder = async (fileList: FileList | null) => {
+    if (!fileList || !fileList.length) return;
+    dirHandleRef.current = null;
+    setHasDirHandle(false);
+    const firstRel = (fileList[0] as File & { webkitRelativePath?: string }).webkitRelativePath || fileList[0].name;
+    const folderName = firstRel.includes("/") ? firstRel.split("/")[0] : "workspace";
+    const entries: LocalFileEntry[] = [];
+    const candidates: { file: File; path: string }[] = [];
+    for (let i = 0; i < fileList.length; i++) {
+      const f = fileList[i];
+      const rawRel = ((f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name).replace(/\\/g, "/");
+      const rel = rawRel.includes("/") ? rawRel.slice(rawRel.indexOf("/") + 1) : rawRel;
+      if (!rel || LOCAL_SKIP_DIR.test(rel) || f.size > 1_000_000 || detectAnyLanguage(rel, true) === null) continue;
+      candidates.push({ file: f, path: rel });
+    }
+    const batch = candidates.slice(0, 6000);
+    for (let i = 0; i < batch.length; i += 32) {
+      const slice = batch.slice(i, i + 32);
+      const read = await Promise.all(
+        slice.map(async (c) => {
+          try {
+            const text = await c.file.text();
+            return text.includes("\0") ? null : { path: c.path, text, size: c.file.size };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      for (const item of read) if (item) entries.push(item);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    localCache.current = { name: folderName, files: entries };
+    setIssues(null);
+    setRepoInput(`local/${folderName}`);
+    w.loadLocal(folderName, entries, includeTests);
+    if (folderInput.current) folderInput.current.value = "";
+  };
+
+  const copyContextPack = async () => {
+    if (!info || !w.results || !w.results.hits.length) return;
+    const text = buildContextPack({
+      info,
+      query,
+      stage: w.results.stage,
+      hits: w.results.hits,
+      files: w.results.files,
+      confidence: w.results.confidence,
+    });
+    if (await copyText(text)) {
+      setPackCopied(true);
+      setTimeout(() => setPackCopied(false), 1800);
+    }
   };
 
   const fetchIssues = async () => {
@@ -491,7 +675,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     try {
       // Bug reports first; many projects label them "bug". Otherwise any open issue.
       const get = async (labels: string) => {
-        const r = await githubApi(`/repos/${info.repo}/issues?state=open&per_page=30&sort=comments${labels}`);
+        const r = await githubApi(`/repos/${info.repo}/issues?state=open&per_page=30&sort=comments${labels}`, token.trim() || undefined);
         if (!r.ok) throw new Error(r.status === 403 || r.status === 429 ? "GitHub's hourly limit for your network is used up; try again later." : `GitHub answered HTTP ${r.status}.`);
         return ((await r.json()) as GitIssue[]).filter((i) => !i.pull_request);
       };
@@ -542,9 +726,9 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   return (
     <div class="container app" id="search-app">
       <PageHero kicker="Search" title="Search a repository">
-        <p>Downloads a public repository in Python, JavaScript, TypeScript, Go, Java or Rust into this tab, parses it with Tree-sitter (WebAssembly) and ranks its functions against your bug report with learned rankers.<span class="phone-hide">{import.meta.env.VITE_RERANK_SERVER
-          ? " The search runs in this tab. If you switch on the GPU reranker, your bug report and the top 50 functions are also sent to Allfather's server to be re-read."
-          : " The search runs entirely in this tab: your bug report is never sent anywhere."}</span></p>
+        <p>Search any GitHub repository (public or private with your own token) or open a local folder in any programming language—Tree-sitter AST for Python, JavaScript, TypeScript, Go, Java and Rust plus a zero-dependency structural parser for 45+ more languages, ranked in this tab.<span class="phone-hide">{import.meta.env.VITE_RERANK_SERVER
+          ? " Local folders and private-token repos never leave this tab. For public GitHub repos, an optional GPU reranker can re-read the top 50 functions if you switch it on."
+          : " The search runs entirely in this tab: your code and bug report never leave your device."}</span></p>
       </PageHero>
 
       <form class="card frame repo-card" onSubmit={submit}>
@@ -553,6 +737,11 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
           <input id="repo-input" type="text" value={repoInput} onInput={(e) => setRepoInput(e.currentTarget.value)}
             placeholder="owner/name or a GitHub link" autoComplete="off" spellcheck={false} />
           <button class="btn primary" type="submit" disabled={!repoInput.trim()}>{w.loading && repoInput.trim().toLowerCase() === loadingInput.current ? <><Seer size="sm" />Loading…</> : "Load"}</button>
+          <button class="btn" type="button" onClick={() => void pickLocalFolder()} title="Index a local or private repository folder completely offline in this tab">Open local folder</button>
+          {isLocal && hasDirHandle && (
+            <button class="btn" type="button" disabled={w.loading} onClick={() => dirHandleRef.current && void loadDirectoryHandle(dirHandleRef.current)} title="Re-read modified files from the opened local folder">Refresh folder</button>
+          )}
+          <input ref={folderInput} type="file" hidden multiple {...({ webkitdirectory: "", directory: "" } as Record<string, string>)} onChange={(e) => void openLocalFolder(e.currentTarget.files)} />
         </div>
         <div class="row-between">
           <div class="chips">
@@ -563,15 +752,50 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
               </button>
             ))}
           </div>
-          <label class="switch">
-            <input type="checkbox" checked={includeTests} onChange={(e) => {
-              const tests = e.currentTarget.checked;
-              setIncludeTests(tests);
-              if (info && !w.loading) start(repoInput.trim() || info.repo, tests);
-            }} />
-            <span class="track" aria-hidden="true" />Include tests
-          </label>
+          <span class="toolbar-links">
+            <button class={`link-btn${token.trim() ? " on" : ""}`} type="button" aria-expanded={showToken} onClick={() => setShowToken(!showToken)}>
+              {token.trim() ? "Private token ✓" : "Private repo token"}
+            </button>
+            <label class="switch">
+              <input type="checkbox" checked={includeTests} onChange={(e) => {
+                const tests = e.currentTarget.checked;
+                setIncludeTests(tests);
+                if (info && !w.loading) {
+                  if (isLocal && dirHandleRef.current) void loadDirectoryHandle(dirHandleRef.current, tests);
+                  else if (isLocal && localCache.current) w.loadLocal(localCache.current.name, localCache.current.files, tests);
+                  else start(repoInput.trim() || info.repo, tests);
+                }
+              }} />
+              <span class="track" aria-hidden="true" />Include tests
+            </label>
+          </span>
         </div>
+        {showToken && (
+          <div class="token-panel" style={{ marginTop: "0.75rem" }}>
+            <div class="input-row">
+              <input
+                type="password"
+                value={token}
+                onInput={(e) => updateToken(e.currentTarget.value)}
+                placeholder="GitHub fine-grained PAT (Contents: Read-only)"
+                autoComplete="off"
+                spellcheck={false}
+                aria-label="GitHub personal access token"
+              />
+              {token && <button class="btn" type="button" onClick={() => updateToken("", false)}>Clear</button>}
+            </div>
+            <div class="row-between" style={{ marginTop: "0.35rem" }}>
+              <span class="muted small">Sent only from your browser directly to <code>api.github.com</code>. Never sent to Allfather servers, proxies, or IndexedDB cache.</span>
+              <label class="small muted">
+                <input type="checkbox" checked={keepTokenSession} onChange={(e) => {
+                  const keep = e.currentTarget.checked;
+                  setKeepTokenSession(keep);
+                  updateToken(token, keep);
+                }} /> Keep for this tab session
+              </label>
+            </div>
+          </div>
+        )}
         {w.status && (
           <div class="progress">
             <div class="progress-row">
@@ -634,7 +858,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
             )}
             <div class="chips">
               {(PRESETS[info.repo] ?? []).map((ex) => <button key={ex} class="chip preset" type="button" title={ex} onClick={() => setQuery(ex, "preset")}>{ex}</button>)}
-              {issues == null && <button class="chip accent" type="button" onClick={fetchIssues}>Use an open issue from {info.repo}</button>}
+              {!isLocal && issues == null && <button class="chip accent" type="button" onClick={fetchIssues}>Use an open issue from {info.repo}</button>}
               {issues === "loading" && <span class="muted small">Fetching open issues…</span>}
               {typeof issues === "string" && issues !== "loading" && <span class="muted small">{issues}</span>}
               {Array.isArray(issues) && issues.map((i) => (
@@ -648,7 +872,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
                 <input type="checkbox" checked={semanticOn} onChange={(e) => setSemanticOn(e.currentTarget.checked)} />
                 <span class="track" aria-hidden="true" />Language-model rerank
               </label>
-              <label class="switch" hidden={!w.stages?.rerank || !w.serverReady || !semanticOn}
+              <label class="switch" hidden={isPrivate || !w.stages?.rerank || !w.serverReady || !semanticOn}
                 title="Send the bug report and the top 50 functions to Allfather's GPU server, where its fine-tuned reranker re-reads them">
                 <input type="checkbox" checked={serverOn} onChange={(e) => turnOnServer(e.currentTarget.checked)} />
                 <span class="track" aria-hidden="true" />GPU reranker
@@ -656,7 +880,12 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
               <span class="toolbar-links push">
                 <button class={`link-btn${showMap ? " on" : ""}`} type="button" aria-pressed={showMap} onClick={() => setShowMap(!showMap)}
                   title="The repository as a tree, with the results lit up">{showMap ? "Hide the map" : "Show the map"}</button>
-                <button class="link-btn" type="button" onClick={share}>{copied ? "Link copied ✓" : "Copy link"}</button>
+                {w.results && w.results.hits.length > 0 && (
+                  <button class="link-btn" type="button" onClick={() => void copyContextPack()} title="Copy top candidates, calibrated confidence, and source snippets as Markdown for an AI agent or PR">
+                    {packCopied ? "Context pack copied ✓" : "Copy context pack"}
+                  </button>
+                )}
+                {!isPrivate && <button class="link-btn" type="button" onClick={share}>{copied ? "Link copied ✓" : "Copy link"}</button>}
                 {w.results && w.results.hits.length > 0 && (
                   <button class="link-btn" type="button" onClick={card} disabled={carding === "busy"} title="An image of these results to post or send">
                     {carding === "busy" ? "Drawing…" : carding === "downloaded" ? "Card saved ✓" : carding === "shared" ? "Shared ✓" : carding === "failed" ? "Couldn't draw it" : "Share card"}
@@ -670,25 +899,40 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
             <p class="status-line" role="status" aria-live="polite">{semanticStatus.includes("…") && <Seer size="sm" />} {semanticStatus}</p>
             {w.server && <p class="status-line" role="status" aria-live="polite">{w.server.endsWith("…") && <Seer size="sm" />} {w.server.endsWith("…") && w.serverSince ? <ServerWait since={w.serverSince} /> : w.server}</p>}
             {w.results?.confidence != null && (measurable(query)
-              ? <Confidence p={w.results.confidence} gpu={w.results.stage === "server"} />
+              ? <Confidence p={w.results.confidence} gpu={w.results.stage === "server"} uncalibrated={w.results.confidenceUncalibrated} />
               : <p class="confidence low"><b>Too short to estimate</b> · reports this brief are outside what the confidence estimate was measured on. Adding the error message, a stack trace or what you expected to happen gives it more to go on.</p>)}
-            {w.results && query.trim() && w.serverReady && w.stages?.rerank && semanticOn && !serverOn && !hintDismissed && (
+            {w.results && query.trim() && !isPrivate && w.serverReady && w.stages?.rerank && semanticOn && !serverOn && !hintDismissed && (
               <GpuHint unsure={w.results.confidence != null && measurable(query) && band(w.results.confidence) !== "high"}
                 onEnable={() => turnOnServer(true)} onDismiss={() => { setHintDismissed(true); save("gpuHintDismissed", true); }} />
             )}
             {w.results && (
               <p class="tokens">
                 {(w.results.stage === "instant" || w.results.stage === "semantic") && `${w.results.stage === "semantic" ? "Semantic" : "Instant"} ranking of ${info.units.toLocaleString()} functions in ${w.results.ms.toFixed(0)} ms · `}
-                terms: {w.results.terms.slice(0, 24).map((t) => <span key={t}>{t}</span>)}
+                {w.results.filters && w.results.filters.length > 0 && (
+                  <>filters: {w.results.filters.map((f) => <span key={f} class="reason">{f}</span>)} · </>
+                )}
+                {w.results.terms.length > 0 && <>terms: {w.results.terms.slice(0, 24).map((t) => <span key={t}>{t}</span>)}</>}
               </p>
             )}
           </div>
           {showMap && (
-            RepoMap && w.map ? <RepoMap files={w.map} hits={w.results?.hits.slice(0, 10).map((h) => h.path) ?? []} onPick={toResult} />
+            RepoMap && w.map ? <RepoMap files={w.map} hits={w.results?.hits.slice(0, 10).map((h) => h.path) ?? []} edges={w.mapEdges} onPick={toResult} />
               : <p class="muted small">{info.partial ? "The map is drawn once the repository finishes loading." : "Drawing the map…"}</p>
           )}
-          {!info.partial && info.sha && <Investigation key={investigationKey(info)} ref={investigation} info={info} />}
-          {w.results ? <ResultList results={w.results} info={info} view={view} rating={rating} onSave={(hit, rank) => investigation.current?.add(hit, rank, w.results!.stage, query)} /> : query.trim() ? <Skeleton /> : null}
+          {!info.partial && info.sha && <Investigation key={investigationKey(info)} ref={investigation} info={info} sourceOf={(id) => hitSources.current.get(id)} />}
+          {w.results ? (
+            <ResultList
+              results={w.results}
+              info={info}
+              view={view}
+              rating={rating}
+              onSave={(hit, rank) => investigation.current?.add(hit, rank, w.results!.stage, query)}
+              onJumpSymbol={(sid) => {
+                const [p, qn] = sid.split("::");
+                setQuery(qn ? `path:${p} sym:${qn}` : sid, "typed");
+              }}
+            />
+          ) : query.trim() ? <Skeleton /> : null}
           <p class="fineprint">
             How accurate is this? <a href={href("benchmarks")}>See the benchmarks</a>.
             {feedbackEnabled && " I count searches by repository, and 👍/👎 records the function you rated and its rank. If it came from a public GitHub issue, I keep that issue's link with your vote."}
@@ -725,11 +969,12 @@ const BAND_TEXT = {
   low: "Low confidence",
 } as const;
 
-function Confidence({ p, gpu }: { p: number; gpu: boolean }) {
+function Confidence({ p, gpu, uncalibrated }: { p: number; gpu: boolean; uncalibrated?: boolean }) {
   const b = band(p);
   return (
     <p class={`confidence ${b}`} title="Cross-validated on 7,843 bugs, with whole projects held out of the estimate's training: when it says high, the fix was in the top 10 about 9 times in 10; medium, about 2 in 3; low, about 2 in 5. On SWE-bench Lite it ran about 10 points high and on SWE-bench Multilingual about 6, so read it as a rough guide.">
-      <b>{BAND_TEXT[b]}</b> · {Math.round(p * 100)}% chance a function the fix changes is in the top 10{gpu ? " (estimated before the GPU reranker, which usually does a little better)" : ""}.
+      <b>{uncalibrated ? "Rough estimate" : BAND_TEXT[b]}</b> · {Math.round(p * 100)}% chance a function the fix changes is in the top 10{gpu ? " (estimated before the GPU reranker, which usually does a little better)" : ""}.
+      {uncalibrated && " Confidence calibration was measured on Python, JS/TS, Go, Java, and Rust — treat this score as a rough guide on other languages."}
       {b === "low" && " Allfather reads stack traces, error messages and function names as separate clues, so adding any you have gives it more to go on."}
     </p>
   );

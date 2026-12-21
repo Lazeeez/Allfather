@@ -52,10 +52,11 @@ function build(files: [string, number][]): { root: Node; depth: number } {
  * and every file a leaf. The files of the top results glow gold, with their branches lit back to
  * the root. Canvas, drawn once per result set.
  */
-export default function RepoMap({ files, hits, onPick }: { files: [string, number][]; hits: string[]; onPick?: (path: string) => void }) {
+export default function RepoMap({ files, hits, edges, onPick }: { files: [string, number][]; hits: string[]; edges?: [string, string, number][]; onPick?: (path: string) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const leaves = useRef<Leaf[]>([]);
   const [tip, setTip] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [showLinks, setShowLinks] = useState(true);
   // Redrawn when the canvas changes size or the theme flips (its colours come from the theme).
   const [frame, setFrame] = useState(0);
   useEffect(() => {
@@ -130,6 +131,25 @@ export default function RepoMap({ files, hits, onPick }: { files: [string, numbe
       g.fill();
     }
     g.globalAlpha = 1;
+    // Cross-file call links touching the top ranked files
+    if (showLinks && edges?.length) {
+      const leafPos = new Map(found.map((l) => [l.node.path, l]));
+      for (const [from, to, count] of edges) {
+        if (!rankOf.has(from) && !rankOf.has(to)) continue;
+        const a = leafPos.get(from);
+        const b = leafPos.get(to);
+        if (!a || !b) continue;
+        const both = rankOf.has(from) && rankOf.has(to);
+        g.strokeStyle = gold;
+        g.globalAlpha = both ? 0.8 : 0.35;
+        g.lineWidth = both ? Math.min(2.6, 1.2 + count * 0.35) : 1;
+        g.beginPath();
+        g.moveTo(a.x, a.y);
+        g.quadraticCurveTo(cx, cy, b.x, b.y);
+        g.stroke();
+      }
+      g.globalAlpha = 1;
+    }
     // the results last, on top: glowing leaves with their rank
     for (const l of found) {
       const rank = rankOf.get(l.node.path);
@@ -153,7 +173,7 @@ export default function RepoMap({ files, hits, onPick }: { files: [string, numbe
     g.arc(cx, cy, 5, 0, 7);
     g.fill();
     leaves.current = found;
-  }, [tree, rankOf, frame]);
+  }, [tree, rankOf, edges, showLinks, frame]);
 
   const nearest = (e: MouseEvent) => {
     const r = canvas.current!.getBoundingClientRect();
@@ -186,6 +206,13 @@ export default function RepoMap({ files, hits, onPick }: { files: [string, numbe
       <p class="note">
         Folders branch out from the centre; each leaf is a file, sized by its functions. Gold leaves hold the top results (the number is
         the rank of the file's best function), and their branches light up back to the root.
+        {edges && edges.length > 0 && (
+          <> {" "}
+            <button type="button" class="link-btn" onClick={() => setShowLinks((v) => !v)}>
+              {showLinks ? "Hide call links" : "Show call links"}
+            </button>
+          </>
+        )}
       </p>
     </div>
   );

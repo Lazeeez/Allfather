@@ -6,8 +6,103 @@ import { addCandidate, candidateUrl, createInvestigation, investigationKey, MAX_
 
 export interface InvestigationHandle { add(hit: WireHit, rank: number, stage: RankStage, issue: string): void }
 const tabNotes = new Map<string, { doc: Notebook; remember: boolean }>();
+// Source text stays strictly in tab memory — never written to localStorage or exported JSON.
+const tabSources = new Map<string, string>();
 
-export const Investigation = forwardRef<InvestigationHandle, { info: RepoInfo }>(({ info }, ref) => {
+type ProbeMode = "regex" | "call" | "guard";
+interface ProbeOutput {
+  checkLabel: string;
+  outcomeText: string;
+  matches: number;
+  error?: string;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const GUARD_RE = /\b(?:if|elif|else\s+if|switch|match|case|guard|assert|raise|throw|return|try|catch|except)\b/;
+
+function runClientProbe(source: string, startLine: number, mode: ProbeMode, pattern: string): ProbeOutput {
+  const lines = source.split("\n");
+  const pat = pattern.trim();
+  let re: RegExp;
+  let checkLabel: string;
+  if (mode === "regex") {
+    if (!pat) return { checkLabel: "regex", outcomeText: "", matches: 0, error: "Enter a regex pattern to search this candidate." };
+    try {
+      re = new RegExp(pat, "i");
+    } catch (err) {
+      return { checkLabel: `regex /${pat}/`, outcomeText: "", matches: 0, error: `Invalid regex: ${(err as Error).message}` };
+    }
+    checkLabel = `Client regex probe /${pat}/`;
+  } else if (mode === "call") {
+    if (!pat) return { checkLabel: "call", outcomeText: "", matches: 0, error: "Enter a function or method name to find call sites." };
+    re = new RegExp(`\\b${escapeRe(pat)}\\s*\\(`);
+    checkLabel = `Client call-site probe for ${pat}()`;
+  } else {
+    re = GUARD_RE;
+    checkLabel = pat ? `Client branch-guard probe matching "${pat}"` : "Client branch-guard probe";
+  }
+  const hits: string[] = [];
+  lines.forEach((ln, idx) => {
+    if (!re.test(ln)) return;
+    if (mode === "guard" && pat && !ln.toLowerCase().includes(pat.toLowerCase())) return;
+    hits.push(`L${startLine + idx}: ${ln.trim().slice(0, 120)}`);
+  });
+  const outcomeText = hits.length
+    ? `${hits.length} match${hits.length === 1 ? "" : "es"}:\n${hits.slice(0, 6).join("\n")}${hits.length > 6 ? `\n…(+${hits.length - 6} more)` : ""}`
+    : "0 matches in this candidate.";
+  return { checkLabel, outcomeText, matches: hits.length };
+}
+
+function CandidateProbe({ source, startLine, onApply }: {
+  source: string;
+  startLine: number;
+  onApply: (check: string, outcome: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [mode, setMode] = useState<ProbeMode>("regex");
+  const [pattern, setPattern] = useState("");
+  const [result, setResult] = useState<ProbeOutput | null>(null);
+  if (!open) {
+    return <button class="link-btn" type="button" onClick={() => setOpen(true)}>Quick probe</button>;
+  }
+  const execute = () => setResult(runClientProbe(source, startLine, mode, pattern));
+  return (
+    <div class="probe-box" role="region" aria-label="Client diagnostic probe">
+      <div class="input-row">
+        <select aria-label="Probe type" value={mode} onChange={(e) => setMode(e.currentTarget.value as ProbeMode)}>
+          <option value="regex">Regex match</option>
+          <option value="call">Call site</option>
+          <option value="guard">Branch guards</option>
+        </select>
+        <input
+          type="text"
+          value={pattern}
+          onInput={(e) => setPattern(e.currentTarget.value)}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); execute(); } }}
+          placeholder={mode === "call" ? "callee name (e.g. validate)" : mode === "guard" ? "optional filter term" : "regex pattern (e.g. timeout|null)"}
+        />
+        <button class="btn" type="button" onClick={execute}>Run</button>
+        <button class="link-btn" type="button" onClick={() => setOpen(false)}>Close</button>
+      </div>
+      {result && (
+        <div class="note">
+          {result.error ? (
+            <span class="error">{result.error}</span>
+          ) : (
+            <>
+              <pre class="src" style={{ whiteSpace: "pre-wrap", margin: "0.35rem 0" }}>{result.outcomeText}</pre>
+              <button class="link-btn" type="button" onClick={() => onApply(result.checkLabel, result.outcomeText)}>
+                Record as check &amp; outcome
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export const Investigation = forwardRef<InvestigationHandle, { info: RepoInfo; sourceOf?: (id: string) => string | undefined }>(({ info, sourceOf }, ref) => {
   const key = investigationKey(info);
   const [initial] = useState(() => {
     const cached = tabNotes.get(key);
@@ -30,6 +125,7 @@ export const Investigation = forwardRef<InvestigationHandle, { info: RepoInfo }>
   }
   useImperativeHandle(ref, () => ({ add(hit, rank, stage, issue) {
     try {
+      tabSources.set(hit.id, hit.text);
       const previous = current.current ?? createInvestigation(info, issue);
       const next = addCandidate(previous, hit, rank, stage);
       setNotice(next === previous ? "This candidate is already in your investigation." : "Candidate added. Record a check and what you observe.");
@@ -66,20 +162,26 @@ export const Investigation = forwardRef<InvestigationHandle, { info: RepoInfo }>
     </div>
     {notice && <p class="note" role="status">{notice}</p>}
     {open && <>
-      <p class="note">Save candidates from the results, then record a check and its outcome. Evidence labels are your assessment, not a verified diagnosis.</p>
+      <p class="note">Save candidates from the results, run a quick client-side probe or manual check, and record what you observe. Evidence labels are your assessment, not a verified diagnosis.</p>
       {doc && <>
         <p class="note">{pinnedReference(doc.reference) ? "Commit" : "Content snapshot"}: <code>{doc.snapshot}</code>{!pinnedReference(doc.reference) && " · GitHub links use the loaded reference and may change."}</p>
         <label class="investigation-field">Issue being investigated<textarea value={doc.issue} maxLength={10000} onInput={e => update({ ...doc, issue: e.currentTarget.value })} /></label>
-        <ol class="investigation-candidates">{doc.candidates.map(c => <li key={c.id}>
-          <a href={candidateUrl(doc, c)} target="_blank" rel="noopener noreferrer">{c.path}:{c.line} · {c.qualname}</a>
-          <p class="note">Saved at rank {c.rank} · {c.stage} search</p>
-          <label class="investigation-field">Check to perform<textarea value={c.check} maxLength={2000} placeholder="For example: compare a failing input with a working input." onInput={e => changeCandidate(c.id, { check: e.currentTarget.value })} /></label>
-          <label class="investigation-field">Observed outcome<textarea value={c.outcome} maxLength={4000} onInput={e => changeCandidate(c.id, { outcome: e.currentTarget.value })} /></label>
-          <label>Evidence for this candidate <select value={c.status} onChange={e => changeCandidate(c.id, { status: e.currentTarget.value as EvidenceStatus })}>
-            <option value="unreviewed">Not checked</option><option value="supports">Supports</option><option value="contradicts">Contradicts</option><option value="inconclusive">Inconclusive</option>
-          </select></label>
-          <button class="link-btn" type="button" onClick={() => update({ ...doc, candidates: doc.candidates.filter(item => item.id !== c.id) })}>Remove candidate</button>
-        </li>)}</ol>
+        <ol class="investigation-candidates">{doc.candidates.map(c => {
+          const src = tabSources.get(c.id) ?? sourceOf?.(c.id);
+          return <li key={c.id}>
+            {info.via === "local folder"
+              ? <span>{c.path}:{c.line} · {c.qualname}</span>
+              : <a href={candidateUrl(doc, c)} target="_blank" rel="noopener noreferrer">{c.path}:{c.line} · {c.qualname}</a>}
+            <p class="note">Saved at rank {c.rank} · {c.stage} search</p>
+            {src && <CandidateProbe source={src} startLine={c.line} onApply={(check, outcome) => changeCandidate(c.id, { check, outcome })} />}
+            <label class="investigation-field">Check to perform<textarea value={c.check} maxLength={2000} placeholder="For example: compare a failing input with a working input." onInput={e => changeCandidate(c.id, { check: e.currentTarget.value })} /></label>
+            <label class="investigation-field">Observed outcome<textarea value={c.outcome} maxLength={4000} onInput={e => changeCandidate(c.id, { outcome: e.currentTarget.value })} /></label>
+            <label>Evidence for this candidate <select value={c.status} onChange={e => changeCandidate(c.id, { status: e.currentTarget.value as EvidenceStatus })}>
+              <option value="unreviewed">Not checked</option><option value="supports">Supports</option><option value="contradicts">Contradicts</option><option value="inconclusive">Inconclusive</option>
+            </select></label>
+            <button class="link-btn" type="button" onClick={() => update({ ...doc, candidates: doc.candidates.filter(item => item.id !== c.id) })}>Remove candidate</button>
+          </li>;
+        })}</ol>
         <label class="investigation-remember"><input type="checkbox" checked={remember} onChange={e => {
           const enabled = e.currentTarget.checked;
           if (persistInvestigation(info, enabled ? doc : null)) { tabNotes.set(key, { doc, remember: enabled }); setRemember(enabled); setNotice(enabled ? "Saved on this device." : "Saved copy removed. Notes remain in this tab."); }

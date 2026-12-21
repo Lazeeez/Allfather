@@ -8,7 +8,7 @@ import type { Unit } from "../engine/types.ts";
 type Body =
   | { type: "parse"; path: string; text: string }
   | { type: "count"; units: Unit[] }
-  | { type: "static"; buffer: ArrayBuffer }
+  | { type: "static"; buffer: ArrayBufferLike }
   | { type: "embed"; texts: string[] };
 export type PoolRequest = Body & { id: number };
 export type PoolReply = { id: number; units: Unit[]; counts: TermCounts[]; vectors?: Float32Array } | { id: number; error: string };
@@ -19,8 +19,8 @@ interface Slot {
 }
 
 export interface Pool extends Parsing {
-  /** Give every thread the static embedding model (a copy each). */
-  loadStatic(buffer: ArrayBuffer): Promise<void>;
+  /** Give every thread the static embedding model (shared zero-copy via SharedArrayBuffer when available). */
+  loadStatic(buffer: ArrayBufferLike): Promise<void>;
   /** Static embeddings of `texts`, row-major, `dim` floats each, spread over the threads. */
   embed(texts: string[], dim: number): Promise<Float32Array>;
 }
@@ -40,14 +40,24 @@ export function createPool(): Pool | null {
   let next = 0;
   type Ok = Extract<PoolReply, { units: Unit[] }>;
   const waiting = new Map<number, { slot: Slot; resolve: (r: PoolReply) => void }>();
+  const failSlot = (slot: Slot, message: string) => {
+    for (const [id, w] of [...waiting.entries()]) {
+      if (w.slot !== slot) continue;
+      waiting.delete(id);
+      w.slot.busy = Math.max(0, w.slot.busy - 1);
+      w.resolve({ id, error: message });
+    }
+  };
   for (const slot of slots) {
     slot.worker.onmessage = ({ data }: MessageEvent<PoolReply>) => {
       const w = waiting.get(data.id);
       if (!w) return;
       waiting.delete(data.id);
-      w.slot.busy--;
+      w.slot.busy = Math.max(0, w.slot.busy - 1);
       w.resolve(data);
     };
+    slot.worker.onerror = (ev) => failSlot(slot, ev.message || "parser worker crashed");
+    slot.worker.onmessageerror = () => failSlot(slot, "parser worker message deserialization failed");
   }
   const sendTo = (slot: Slot, req: Body): Promise<Ok> => {
     const id = next++;
