@@ -68,6 +68,10 @@ export function issueNumber(input: string): string | null {
   return input.match(/(?:^|github\.com\/)[\w.-]+\/[\w.-]+\/(?:issues|pull)\/(\d+)/i)?.[1] ?? null;
 }
 
+export function prNumber(input: string): string | null {
+  return input.match(/(?:^|github\.com\/)[\w.-]+\/[\w.-]+\/pull\/(\d+)/i)?.[1] ?? null;
+}
+
 /** A path or ref as URL segments: spaces, "#" and non-ASCII escaped, slashes kept. */
 export const encodePath = (p: string): string => p.split("/").map(encodeURIComponent).join("/");
 

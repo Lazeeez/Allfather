@@ -12,10 +12,47 @@ export interface Route {
 const PAGES = Object.fromEntries(Object.entries(PAGE_PATHS).map(([page, path]) => [path, page])) as Record<string, Page>;
 const NAVIGATE = "allfather:navigate";
 
+const RESERVED_PREFIX = new Set(["relay", "api", "gh", "rerank", "data", "assets", "icons"]);
+const GH_SEG = /^[\w.-]+$/;
+
+/**
+ * Parse site routes plus drop-in GitHub URL shortcuts:
+ *   /owner/repo
+ *   /owner/repo/issues/123
+ *   /owner/repo/pull/456
+ *   /owner/repo/tree/<ref>[/<folder>]
+ *   /owner/repo/blob/<ref>/<file>
+ */
 export function parsePath(pathname: string, search = ""): Route {
-  const [first = "", ...rest] = pathname.replace(/^\/+|\/+$/g, "").split("/");
-  const page: Page = PAGES[first] ?? "notfound";
-  return { page, param: rest.length && page !== "notfound" ? decodeURIComponent(rest.join("/")) : null, query: new URLSearchParams(search) };
+  const parts = pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+  const [first = "", ...rest] = parts;
+  const known = PAGES[first];
+  if (known) {
+    return { page: known, param: rest.length ? decodeURIComponent(rest.join("/")) : null, query: new URLSearchParams(search) };
+  }
+  if (parts.length >= 2 && !RESERVED_PREFIX.has(first) && GH_SEG.test(first) && GH_SEG.test(parts[1])) {
+    const query = new URLSearchParams(search);
+    const repo = `${first}/${parts[1]}`;
+    if (parts.length === 2) {
+      query.set("repo", repo);
+      return { page: "search", param: null, query };
+    }
+    if (parts.length === 4 && parts[2] === "issues" && /^\d+$/.test(parts[3])) {
+      query.set("repo", repo);
+      query.set("issue", parts[3]);
+      return { page: "search", param: null, query };
+    }
+    if (parts.length === 4 && (parts[2] === "pull" || parts[2] === "pulls") && /^\d+$/.test(parts[3])) {
+      query.set("repo", repo);
+      query.set("pr", parts[3]);
+      return { page: "search", param: null, query };
+    }
+    if (parts.length >= 4 && (parts[2] === "tree" || parts[2] === "blob")) {
+      query.set("repo", `${repo}/${parts.slice(2).join("/")}`);
+      return { page: "search", param: null, query };
+    }
+  }
+  return { page: "notfound", param: null, query: new URLSearchParams(search) };
 }
 
 export function href(page: LinkPage, param?: string | null, query?: Record<string, string | undefined>): string {

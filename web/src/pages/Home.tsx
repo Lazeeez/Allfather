@@ -205,8 +205,12 @@ export function Home({ summary, lite }: { summary: Summary | null; lite: Lite | 
       <section class="section">
         <div class="container">
           <div>
-            <p class="kicker">From GitHub</p>
-            <h2>One click from any issue.</h2>
+            <p class="kicker">From GitHub or your coding agent</p>
+            <h2>One click from any issue, or wire into your IDE.</h2>
+            <p class="section-lede">
+              Replace <code>github.com</code> with <code>allfather.dev</code> in any GitHub issue or PR URL (e.g.{" "}
+              <code>allfather.dev/pallets/flask/issues/123</code>), use the bookmarklet below, or configure the 10-tool local MCP server for Claude Code, Cursor, VS Code, and Codex with one command: <code>uvx allfather init --rules</code>.
+            </p>
           </div>
           <div><Bookmarklet /></div>
         </div>

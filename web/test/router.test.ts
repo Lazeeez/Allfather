@@ -8,6 +8,17 @@ describe("page addresses", () => {
     const deep = parsePath("/explore/django__django-11019", "?set=languages");
     expect([deep.page, deep.param, deep.query.get("set")]).toEqual(["explore", "django__django-11019", "languages"]);
     expect(parsePath("/no-such-page").page).toBe("notfound");
+    expect(parsePath("/a/b/unknown/extra").page).toBe("notfound");
+
+    // Drop-in GitHub URL shortcuts: allfather.dev/owner/repo[/issues/N|/pull/N|/tree/...]
+    const ghRepo = parsePath("/pallets/flask");
+    expect([ghRepo.page, ghRepo.query.get("repo")]).toEqual(["search", "pallets/flask"]);
+    const ghIssue = parsePath("/pallets/flask/issues/5120");
+    expect([ghIssue.page, ghIssue.query.get("repo"), ghIssue.query.get("issue")]).toEqual(["search", "pallets/flask", "5120"]);
+    const ghPr = parsePath("/pallets/flask/pull/99");
+    expect([ghPr.page, ghPr.query.get("repo"), ghPr.query.get("pr")]).toEqual(["search", "pallets/flask", "99"]);
+    const ghTree = parsePath("/pallets/flask/tree/main/src/flask");
+    expect([ghTree.page, ghTree.query.get("repo")]).toEqual(["search", "pallets/flask/tree/main/src/flask"]);
   });
 
   it("writes paths that read back as the same page", () => {

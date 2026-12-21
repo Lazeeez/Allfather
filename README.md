@@ -10,8 +10,8 @@
 It ships four ways:
 
 - **A website** for any GitHub repository (public, or private with your own client-only token) or local folder in any programming language: **[allfather.dev](https://allfather.dev/)**. Parsing, indexing, embedding and ranking happen on your device, and an optional GPU server, off until you switch it on, re-reads the top 50 with a fine-tuned reranker.
-- **A local CLI & zero-dependency MCP server** (`allfather locate`, `query`, `refs`, `cochange`, `impact`, `mcp --watch`) for private repositories on disk, combining BM25 + static embeddings + LambdaMART + local Git co-change intelligence + cross-file call/import graphs + optional local cross-encoder reranking.
-- **A GitHub Action** that comments on new issues with the functions most likely to need the fix ([set-up](#github-action)).
+- **A local CLI, persistent multi-repo daemon & 10-tool MCP server** (`allfather init`, `locate`, `query`, `refs`, `cochange`, `impact`, `serve`, `mcp --watch`) for private repositories on disk, combining BM25 + static/ONNX embeddings + LambdaMART + optional Stage-4 listwise reranking + local Git co-change & past-fix memory + cross-file call/import graphs.
+- **A GitHub Action** that comments on new issues with culprit functions AND on pull requests with blast-radius callers, forgotten co-change files, and recommended tests at zero LLM cost ([set-up](#github-action)).
 - **A research pipeline** (`src/allfather`, Python): the full cascade on a GPU, evaluated on SWE-bench Lite, a sealed holdout, and fresh-2026, a study on 580 recent bugs in six languages against published retrievers, frontier models and coding agents.
 
 Two-minute version: the **[case study](https://allfather.dev/case-study)**. Every decision, including the ones that didn't work, is in [docs/decisions](docs/decisions/).
@@ -428,52 +428,65 @@ Allfather runs locally on private repositories of any programming language with 
 ### Local commands
 
 ```bash
-# Bug localization with calibrated confidence, call/import graph, and Git co-change intelligence
-uv run allfather locate . "redirect drops Authorization header" --json
-uv run allfather locate . "crash in parser" --rerank             # optional local CrossEncoder GPU/CPU rerank
+# One-command MCP setup for Claude Code, Cursor, VS Code, Codex, and Windsurf
+uvx allfather init --rules
+
+# Bug localization with calibrated confidence, call/import graph, past-fix commits, and Git co-change
+uv run allfather locate "redirect drops Authorization header" --path . --json
+uv run allfather locate "crash in parser" --path . --rerank      # optional local CrossEncoder rerank
+uv run allfather locate "crash in parser" --path . --listwise    # optional Stage-4 BYOK/Ollama listwise rerank
 
 # Structured dual-mode code search (filters + regex + BM25 + static embeddings)
-uv run allfather query . "lang:cpp path:src/ calls:validate /timeout|retry/"
+uv run allfather query "lang:cpp path:src/ calls:validate /timeout|retry/" --path .
 
-# Exact comment/string-immune references, Git co-change partners, and diff blast-radius analysis
-uv run allfather refs . validate_token
-uv run allfather cochange . src/auth.py
-uv run allfather impact . --base HEAD~1                          # affected callers, co-change risks, tests
+# Exact comment/string-immune references, Git co-change partners, diff blast-radius, and multi-repo daemon
+uv run allfather refs validate_token --path .
+uv run allfather cochange src/auth.py --path .
+uv run allfather impact --ref HEAD~1 --path .                    # affected callers, co-change risks, tests
+uv run allfather serve --repo api=../api --repo web=../web --watch
 ```
 
-### Zero-dependency MCP server (9 tools)
+### Zero-dependency MCP server (10 tools)
 
-Connect Allfather directly to Claude Code, Cursor, Codex, or Antigravity over stdio JSON-RPC (`--watch` keeps the index warm automatically as files change on disk):
+Connect Allfather directly to Claude Code, Cursor, Codex, VS Code, or Antigravity over stdio JSON-RPC (run `uvx allfather init --rules` to configure automatically, or add manually):
 
 ```json
 {
   "mcpServers": {
     "allfather": {
-      "command": "uv",
-      "args": ["run", "allfather", "mcp", "--repo", ".", "--watch"]
+      "command": "uvx",
+      "args": ["allfather", "mcp", "--path", ".", "--watch"]
     }
   }
 }
 ```
 
-Exposed tools: `locate_bug`, `search_code`, `inspect_symbol`, `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, and `repo_status`. Install the optional `watch` extra (`uv sync --extra watch`) to use native OS filesystem events (`watchfiles`) instead of polling, or sideload the zero-dependency VS Code / Cursor wrapper in [extensions/vscode/](extensions/vscode/). To build a self-contained wheel with bundled offline assets for `uvx allfather mcp`, run `uv run python scripts/build_wheel_assets.py && uv build`.
+Exposed tools: `locate_bug`, `get_context_pack`, `search_code`, `inspect_symbol`, `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, and `repo_status`. Install the optional `watch` extra (`uv sync --extra watch`) for native OS filesystem events (`watchfiles`), `onnx` (`uv sync --extra onnx`) for PyTorch-free ONNX dense embeddings, or sideload the zero-dependency VS Code / Cursor wrapper in [extensions/vscode/](extensions/vscode/). To build a self-contained wheel with bundled offline assets for `uvx allfather mcp`, run `uv run python scripts/build_wheel_assets.py && uv build`.
+
+Drop-in web shortcuts: replace `github.com` with `allfather.dev` on any GitHub repo, issue, or PR URL (e.g. `https://allfather.dev/pallets/flask/issues/123` or `https://allfather.dev/pallets/flask/pull/456`) to open live bug localization or PR blast-radius analysis directly in the browser.
 
 ## GitHub Action
 
-Allfather can comment on new issues in any public repository with the functions most likely to need the fix ([ADR 0028](docs/decisions/0028-github-action.md)). Add `.github/workflows/allfather.yml`:
+Allfather comments on new issues with the functions most likely to need the fix ([ADR 0028](docs/decisions/0028-github-action.md)) and on pull requests with blast-radius callers, likely forgotten co-change files from Git history, and recommended tests (zero LLM cost). Add `.github/workflows/allfather.yml`:
 
 ```yaml
 name: allfather
 on:
   issues:
     types: [opened]
+  pull_request:
+    types: [opened, synchronize]
 permissions:
   contents: read
   issues: write
+  pull-requests: write
 jobs:
   localize:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: Lazeeez/Allfather@main
 ```
 

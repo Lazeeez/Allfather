@@ -167,3 +167,45 @@ test("inline client-side diagnostic probe runs on saved candidates and preserves
   expect(exported.candidates[0].check).toBe("Client call-site probe for parse()");
   expect("text" in exported.candidates[0]).toBe(false);
 });
+
+test("drop-in GitHub issue URL (/owner/repo/issues/N) loads repo and ranks culprit directly", async ({ page }) => {
+  await page.route(`https://api.github.com/repos/${REPO}/issues/7`, (route) =>
+    route.fulfill({
+      json: {
+        number: 7,
+        title: "load_config crashes with KeyError",
+        body: "when the settings file is missing",
+        html_url: `https://github.com/${REPO}/issues/7`,
+      },
+    }),
+  );
+  await page.goto(`./${REPO}/issues/7`);
+  await expect(page.locator(".repo-pill")).toContainText(REPO);
+  await page.locator(".toolbar .switch", { hasText: "Language-model" }).click();
+  await expect(page.locator("#demo-query")).toHaveValue(/load_config crashes with KeyError/);
+  await expect(page.locator("#search-app ol.hits .qual").first()).toHaveText("load_config");
+});
+
+test("drop-in GitHub PR URL (/owner/repo/pull/N) displays PR blast radius card", async ({ page }) => {
+  await page.route(`https://api.github.com/repos/${REPO}/pulls/42`, (route) =>
+    route.fulfill({
+      json: {
+        number: 42,
+        title: "Refactor config loader defaults",
+        body: "Updates load_config behavior",
+        html_url: `https://github.com/${REPO}/pull/42`,
+      },
+    }),
+  );
+  await page.route(`https://api.github.com/repos/${REPO}/pulls/42/files**`, (route) =>
+    route.fulfill({
+      json: [{ filename: "pkg/config.py", status: "modified", additions: 5, deletions: 2 }],
+    }),
+  );
+  await page.goto(`./${REPO}/pull/42`);
+  await expect(page.locator(".repo-pill")).toContainText(REPO);
+  const prCard = page.locator("section[aria-label='PR blast radius']");
+  await expect(prCard).toBeVisible();
+  await expect(prCard).toContainText("Refactor config loader defaults");
+  await expect(prCard).toContainText("pkg/config.py");
+});

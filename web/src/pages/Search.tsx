@@ -7,7 +7,7 @@ import { Investigation, type InvestigationHandle } from "../components/Investiga
 import { investigationKey, sourceReference } from "../lib/investigation.ts";
 import { LoadSteps, RuneProgress } from "../components/RuneProgress.tsx";
 import { Seg } from "../components/Seg.tsx";
-import { githubApi, githubUrl, issueNumber, parseRepo } from "../engine/github.ts";
+import { githubApi, githubUrl, issueNumber, parseRepo, prNumber } from "../engine/github.ts";
 import { feedbackEnabled, newSession, type QuerySource, recordSearch, recordVote } from "../lib/feedback.ts";
 import { type Results, useSearchWorker } from "../hooks/useSearchWorker.ts";
 import { highlightCode, matchedTerms } from "../lib/highlight.ts";
@@ -66,6 +66,22 @@ interface GitIssue {
   body: string | null;
   html_url: string;
   pull_request?: unknown;
+}
+
+interface GitPrFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+}
+
+interface PrBlast {
+  number: string;
+  title: string;
+  url: string;
+  files: GitPrFile[];
+  loading: boolean;
+  error?: string;
 }
 
 function CodeBlock({ hit, terms }: { hit: WireHit; terms: ReadonlySet<string> }) {
@@ -362,6 +378,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   const [view, setView] = useState<"functions" | "files">("functions");
   const [recent, setRecent] = useState<string[]>(() => load("recentRepos", []));
   const [issues, setIssues] = useState<GitIssue[] | "loading" | string | null>(null);
+  const [prBlast, setPrBlast] = useState<PrBlast | null>(null);
   const [copied, setCopied] = useState(false);
   const [packCopied, setPackCopied] = useState(false);
   const [showToken, setShowToken] = useState(false);
@@ -390,8 +407,8 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   const mapModule = useLazy(() => import("../components/RepoMap.tsx"), showMap);
   const RepoMap = mapModule?.default;
   useEffect(() => {
-    if (showMap && info && !w.map && !info.partial) w.requestMap();
-  }, [showMap, info, w.map]);
+    if ((showMap || prBlast) && info && !w.map && !info.partial) w.requestMap();
+  }, [showMap, prBlast, info, w.map]);
   const loaderShown = w.loading && !info;
   useEffect(() => {
     if (!loaderShown || !active) return;
@@ -436,19 +453,48 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
       });
   };
 
-  // A link, the home page or the GitHub bookmarklet asked for a repository, maybe with a query or
-  // an issue number: load it once. An issue is fetched from GitHub's API while the code loads.
+  const importPr = (repoInputText: string, pr: string) => {
+    let repo: string;
+    try {
+      const r = parseRepo(repoInputText);
+      repo = `${r.owner}/${r.name}`;
+    } catch {
+      return;
+    }
+    const url = `https://github.com/${repo}/pull/${pr}`;
+    setPrBlast({ number: pr, title: `PR #${pr}`, url, files: [], loading: true });
+    Promise.all([
+      githubApi(`/repos/${repo}/pulls/${pr}`, token.trim() || undefined).then((r) => (r.ok ? (r.json() as Promise<GitIssue>) : null)),
+      githubApi(`/repos/${repo}/pulls/${pr}/files?per_page=50`, token.trim() || undefined).then((r) => (r.ok ? (r.json() as Promise<GitPrFile[]>) : Promise.reject(new Error(String(r.status))))),
+    ])
+      .then(([meta, files]) => {
+        setPrBlast({ number: pr, title: meta?.title || `PR #${pr}`, url: meta?.html_url || url, files, loading: false });
+        if (meta && !query.trim()) {
+          setQuery(`${meta.title}\n\n${(meta.body ?? "").slice(0, 1200)}`, "issue", meta.html_url);
+        }
+      })
+      .catch((err: unknown) => {
+        const status = err instanceof Error ? err.message : "";
+        setPrBlast({ number: pr, title: `PR #${pr}`, url, files: [], loading: false, error: `Couldn't fetch PR #${pr} files (HTTP ${status || "network"}).` });
+      });
+  };
+
+  // A link, the home page or the GitHub bookmarklet asked for a repository, maybe with a query,
+  // issue number, or PR number: load it once.
   useEffect(() => {
     const repo = request.get("repo");
     const issue = request.get("issue");
-    const key = `${repo}#${issue ?? ""}`;
+    const pr = request.get("pr");
+    const key = `${repo}#${issue ?? ""}#${pr ?? ""}`;
     if (!active || !repo || key === lastRequest.current) return;
     lastRequest.current = key;
     setRepoInput(repo);
     if (request.get("q") != null) setQuery(request.get("q")!, "link");
     start(repo);
-    const fromLink = issue && /^\d+$/.test(issue) ? issue : issueNumber(repo);
-    if (fromLink) importIssue(repo, fromLink);
+    const fromPr = pr && /^\d+$/.test(pr) ? pr : prNumber(repo);
+    const fromIssue = issue && /^\d+$/.test(issue) ? issue : issueNumber(repo);
+    if (fromPr) importPr(repo, fromPr);
+    else if (fromIssue) importIssue(repo, fromIssue);
   }, [active, request]);
 
   // A repository finished loading: remember it and offer an example query.
@@ -514,32 +560,37 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     e.preventDefault();
     if (!repoInput.trim()) return;
     const issue = issueNumber(repoInput);
+    const pr = prNumber(repoInput);
     if (w.loading && repoInput.trim().toLowerCase() === loadingInput.current) return;
     try {
       const r = parseRepo(repoInput);
       const same = info && `${r.owner}/${r.name}`.toLowerCase() === info.repo.toLowerCase() && !r.ref;
       if (same && !w.loading && loadedTests.current === includeTests) {
-        if (issue) importIssue(repoInput, issue);
+        if (pr) importPr(repoInput, pr);
+        else if (issue) importIssue(repoInput, issue);
         return queryBox.current?.focus();
       }
     } catch {
       /* invalid input: the loader explains */
     }
     setQuery("");
+    setPrBlast(null);
     start(repoInput);
-    if (issue) importIssue(repoInput, issue);
+    if (pr) importPr(repoInput, pr);
+    else if (issue) importIssue(repoInput, issue);
   };
 
   const onQueryInput = (text: string) => {
     setQuery(text);
-    const link = text.trim().match(/^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(?:issues|pull)\/(\d+)\S*$/i);
+    const link = text.trim().match(/^https?:\/\/(?:www\.)?github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull)\/(\d+)\S*$/i);
     if (!link) return;
-    const [, repo, number] = link;
+    const [, repo, kind, number] = link;
     if (!info || repo.toLowerCase() !== info.repo.toLowerCase()) {
       setRepoInput(repo);
       start(repo);
     }
-    importIssue(repo, number);
+    if (kind.toLowerCase() === "pull") importPr(repo, number);
+    else importIssue(repo, number);
   };
 
   const pick = (name: string) => {
@@ -709,6 +760,20 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
       /* clipboard blocked: the address bar still has the link */
     }
   };
+
+  const prImpactedCallers = useMemo(() => {
+    if (!prBlast || !prBlast.files.length || !w.mapEdges) return [];
+    const changedSet = new Set(prBlast.files.map((f) => f.filename));
+    const counts = new Map<string, { path: string; targets: string[]; edges: number }>();
+    for (const [from, to, count] of w.mapEdges) {
+      if (!changedSet.has(to) || changedSet.has(from)) continue;
+      const entry = counts.get(from) ?? { path: from, targets: [], edges: 0 };
+      if (!entry.targets.includes(to)) entry.targets.push(to);
+      entry.edges += count;
+      counts.set(from, entry);
+    }
+    return [...counts.values()].sort((a, b) => b.edges - a.edges || a.path.localeCompare(b.path)).slice(0, 12);
+  }, [prBlast, w.mapEdges]);
 
   const chips = [...recent.slice(0, 3), ...EXAMPLES.filter((e) => !recent.some((r) => r.toLowerCase() === e.toLowerCase()))].slice(0, 10);
   const semanticStatus = w.semantic ? `${w.semantic}${w.backend && w.semantic.startsWith("Reranked") ? ` · ${w.backend === "webgpu" ? "GPU" : "CPU"}` : ""}` : "";
@@ -905,8 +970,48 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
               </p>
             )}
           </div>
+          {prBlast && (
+            <section class="card frame" aria-label="PR blast radius" style={{ marginBottom: "1rem" }}>
+              <div class="row-between">
+                <div>
+                  <span class="field-label">PR #{prBlast.number} Blast Radius</span>
+                  <p style={{ margin: "0.2rem 0 0" }}>
+                    <b>{prBlast.title}</b>{" "}
+                    <a href={prBlast.url} target="_blank" rel="noopener">Open PR ↗</a>
+                  </p>
+                </div>
+                <button class="link-btn" type="button" onClick={() => setPrBlast(null)}>Dismiss</button>
+              </div>
+              {prBlast.loading && <p class="muted small">Fetching PR diff files…</p>}
+              {prBlast.error && <p class="note error">{prBlast.error}</p>}
+              {!prBlast.loading && !prBlast.error && (
+                <>
+                  <p class="small muted" style={{ marginTop: "0.5rem" }}>
+                    {prBlast.files.length} changed file{prBlast.files.length === 1 ? "" : "s"} · {prImpactedCallers.length} downstream caller file{prImpactedCallers.length === 1 ? "" : "s"} detected in the client call graph
+                  </p>
+                  <div class="chips" style={{ marginTop: "0.4rem" }}>
+                    {prBlast.files.slice(0, 10).map((f) => (
+                      <button key={f.filename} type="button" class="chip" title={`${f.status} (+${f.additions}/-${f.deletions})`} onClick={() => setQuery(`path:${f.filename}`, "typed")}>
+                        {f.filename} <span class="chip-lang">+{f.additions}/−{f.deletions}</span>
+                      </button>
+                    ))}
+                  </div>
+                  {prImpactedCallers.length > 0 && (
+                    <div class="chips" style={{ marginTop: "0.45rem" }}>
+                      <span class="muted small">Impacted callers:</span>
+                      {prImpactedCallers.map((c) => (
+                        <button key={c.path} type="button" class="chip accent" title={`Calls modified files: ${c.targets.join(", ")}`} onClick={() => setQuery(`path:${c.path}`, "typed")}>
+                          ← {c.path}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          )}
           {showMap && (
-            RepoMap && w.map ? <RepoMap files={w.map} hits={w.results?.hits.slice(0, 10).map((h) => h.path) ?? []} edges={w.mapEdges} onPick={toResult} />
+            RepoMap && w.map ? <RepoMap files={w.map} hits={[...(prBlast ? prBlast.files.map((f) => f.filename) : []), ...prImpactedCallers.map((c) => c.path), ...(w.results?.hits.slice(0, 10).map((h) => h.path) ?? [])].slice(0, 15)} edges={w.mapEdges} onPick={toResult} />
               : <p class="muted small">{info.partial ? "The map is drawn once the repository finishes loading." : "Drawing the map…"}</p>
           )}
           {!info.partial && info.sha && <Investigation key={investigationKey(info)} ref={investigation} info={info} sourceOf={(id) => hitSources.current.get(id)} />}
