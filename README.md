@@ -7,9 +7,10 @@
 
 **Given a bug report, find the code that has to change.** Allfather ranks every function in a repository against the report: code-aware keyword search and code embeddings for recall, then learned ranking and a fine-tuned language model for precision. Every design decision is scored on real bug fixes, where the answer key is the set of functions the maintainers' actual fix changed, and every claimed improvement comes with a paired significance test.
 
-It ships three ways:
+It ships four ways:
 
-- **A website** for any public repository in Python, JavaScript, TypeScript, Go, Java or Rust: **[allfather.dev](https://allfather.dev/)**. Paste a repository and a bug report; parsing, indexing, embedding and ranking happen on your device, and an optional GPU server, off until you switch it on, re-reads the top 50 with a fine-tuned reranker.
+- **A website** for any GitHub repository (public, or private with your own client-only token) or local folder in any programming language: **[allfather.dev](https://allfather.dev/)**. Parsing, indexing, embedding and ranking happen on your device, and an optional GPU server, off until you switch it on, re-reads the top 50 with a fine-tuned reranker.
+- **A local CLI & zero-dependency MCP server** (`allfather locate`, `query`, `refs`, `cochange`, `impact`, `mcp --watch`) for private repositories on disk, combining BM25 + static embeddings + LambdaMART + local Git co-change intelligence + cross-file call/import graphs + optional local cross-encoder reranking.
 - **A GitHub Action** that comments on new issues with the functions most likely to need the fix ([set-up](#github-action)).
 - **A research pipeline** (`src/allfather`, Python): the full cascade on a GPU, evaluated on SWE-bench Lite, a sealed holdout, and fresh-2026, a study on 580 recent bugs in six languages against published retrievers, frontier models and coding agents.
 
@@ -415,6 +416,47 @@ uv run python scripts/export_site.py   # refresh web/public/data/ from results/*
 The page is 41 KB of JavaScript and 13 KB of CSS (gzipped); the map, the game and the command palette are separate 1–2 KB chunks loaded on first use. Searching adds the workers, about 140 KB (gzipped) of parser WebAssembly for Python and 36 to 132 KB for each other language a repository contains, the ranker (387 KB gzipped) and the 16.8 MB static embedding model, each fetched once and cached. The browser's language model, needed only when the GPU reranker is off or does not answer, comes from Hugging Face, its runtime from unpkg. `npm run e2e` runs the Playwright suite against a built preview: 71 tests in Chromium, Firefox and WebKit, plus Android and iPhone profiles. CI runs it with the Python tests (166), the Vitest unit tests (97), the TypeScript type check, ruff and a check of every number in this README.
 
 **Archive relay.** `proxy/cloudflare-worker.js` passes GitHub's repository archives through, so a repository downloads as one `.tar.gz` instead of one request per file: Django is ready in 3.5 s instead of 13.8 s, transformers in 5.8 s instead of about a minute. It runs in the same Worker as the site, at `/relay` on the same origin, and answers only the site's own pages. With the relay on, the file list and the commit also come from the archive, so loading makes no call to GitHub's API and its limit of 60 requests an hour does not apply ([ADR 0012](docs/decisions/0012-archive-file-list.md)). A build without `VITE_ARCHIVE_PROXY`, or a relay that is down, falls back to listing files through the API and loading them one by one.
+
+## Local CLI, Universal Languages & MCP Server
+
+Allfather runs locally on private repositories of any programming language with zero cloud dependencies, using a **3-Tier Universal Language Architecture** (shared between Python and the browser TypeScript engine with verified chunk parity):
+
+- **Tier 1 (Exact Tree-sitter AST, 7 grammars):** Python, JavaScript, TypeScript, TSX, Go, Java, and Rust — full AST symbol extraction, call graphs, import graphs, reference search, and calibrated confidence.
+- **Tier 2 (Zero-dependency structural parser, 45+ languages):** C, C++, C#, Kotlin, Swift, Ruby, PHP, Scala, Dart, Elixir, Zig, Shell, Lua, R, Perl, Haskell, OCaml, Solidity, SQL, HCL/Terraform, Vue, Svelte, Astro, Objective-C, Groovy, Julia, Erlang, Clojure, F#, Nim, Fortran, Verilog, Protobuf, GraphQL, Crystal, Gleam, Odin, Mojo, Move, Cairo, Nix, CMake, Makefile, Dockerfile, and more — comment/string-stripped declaration spans, call/import edges, universal tracebacks (GDB/ASAN, .NET, Ruby, PHP), and comment/string-immune references.
+- **Tier 3 (Universal fallback):** Any other non-binary text/code file (YAML, TOML, Starlark, XML, shaders, etc.) split into clean ~60-line structural blocks. On repositories dominated by Tier-2/3 files, Allfather marks confidence scores as uncalibrated rather than overstating certainty.
+
+### Local commands
+
+```bash
+# Bug localization with calibrated confidence, call/import graph, and Git co-change intelligence
+uv run allfather locate . "redirect drops Authorization header" --json
+uv run allfather locate . "crash in parser" --rerank             # optional local CrossEncoder GPU/CPU rerank
+
+# Structured dual-mode code search (filters + regex + BM25 + static embeddings)
+uv run allfather query . "lang:cpp path:src/ calls:validate /timeout|retry/"
+
+# Exact comment/string-immune references, Git co-change partners, and diff blast-radius analysis
+uv run allfather refs . validate_token
+uv run allfather cochange . src/auth.py
+uv run allfather impact . --base HEAD~1                          # affected callers, co-change risks, tests
+```
+
+### Zero-dependency MCP server (9 tools)
+
+Connect Allfather directly to Claude Code, Cursor, Codex, or Antigravity over stdio JSON-RPC (`--watch` keeps the index warm automatically as files change on disk):
+
+```json
+{
+  "mcpServers": {
+    "allfather": {
+      "command": "uv",
+      "args": ["run", "allfather", "mcp", "--repo", ".", "--watch"]
+    }
+  }
+}
+```
+
+Exposed tools: `locate_bug`, `search_code`, `inspect_symbol`, `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, and `repo_status`.
 
 ## GitHub Action
 

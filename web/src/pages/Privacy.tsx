@@ -31,9 +31,10 @@ export function Privacy() {
       <section class="block">
         <h2>Other services your browser talks to</h2>
         <ul class="plain-list">
-          <li><b>My server</b>, which relays the public repository you load from GitHub. Cloudflare keeps a copy of that download for up to a day (five minutes for a repository's latest commit), so the next visitor loads it faster. Issue text, file lists and file history also come through it, cached for 10 minutes to an hour. Pages also read public totals and the live accuracy from it.</li>
-          <li><b>GitHub, jsDelivr and raw.githubusercontent.com</b>, directly, when the relay is unavailable: the same public files, from their own servers.</li>
-          <li><b>Hugging Face, jsDelivr and unpkg</b>, only if the browser's language-model rerank runs, to download the model and its runtime once.</li>
+          <li><b>My server</b>, which relays public repositories you load from GitHub. Cloudflare keeps a copy of that download for up to a day (five minutes for a repository's latest commit), so the next visitor loads it faster. Issue text, file lists and file history for public repos also come through it, cached for 10 minutes to an hour. Pages also read public totals and the live accuracy from it.</li>
+          <li><b>Private tokens and local folders</b> bypass Allfather's servers completely: a personal access token is sent only from your browser directly to <code>api.github.com</code> and private-token repositories are never written to IndexedDB, analytics, or the GPU reranker. Local folders are read strictly inside your browser tab.</li>
+          <li><b>GitHub, jsDelivr and raw.githubusercontent.com</b>, directly, when the relay is unavailable or when using a private token: files come straight from their own servers.</li>
+          <li><b>Hugging Face, jsDelivr and unpkg</b>, only if the browser's language-model rerank runs, to download the model and its pinned ONNX Runtime once.</li>
           <li><b>Cloudflare</b>, which hosts the site, asks browsers to report connections that fail (Network Error Logging). A report names the address that failed, which never includes the bug report.</li>
         </ul>
       </section>
