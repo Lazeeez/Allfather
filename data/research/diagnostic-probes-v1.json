@@ -1,0 +1,10 @@
+{
+  "infiniflow/ragflow#18649": [
+    {
+      "id": "reported-doc-suffix",
+      "script": "data/research/probes/ragflow_doc_suffix.py",
+      "source_paths": ["rag/app/manual.py"],
+      "scope": "Execute the regex extracted from the report-named source file on .doc/.docx/.pdf names. Tests the reported dispatch condition, not full ingestion or a unique root cause."
+    }
+  ]
+}

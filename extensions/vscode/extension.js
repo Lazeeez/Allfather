@@ -1,0 +1,189 @@
+// Zero-dependency VS Code / Cursor extension wrapping Allfather's CLI & 9-tool MCP server.
+const vscode = require("vscode");
+const { execFile } = require("node:child_process");
+const path = require("node:path");
+
+function getConfig() {
+  const cfg = vscode.workspace.getConfiguration("allfather");
+  return {
+    command: cfg.get("command", "uvx"),
+    argsPrefix: cfg.get("argsPrefix", ["allfather"]),
+    watch: cfg.get("watch", true),
+    rerank: cfg.get("rerank", false),
+  };
+}
+
+function workspaceRoot() {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder) {
+    vscode.window.showWarningMessage("Allfather: open a workspace folder first.");
+    return null;
+  }
+  return folder.uri.fsPath;
+}
+
+function runAllfatherJson(subArgs, cwd) {
+  const { command, argsPrefix } = getConfig();
+  const args = [...argsPrefix, ...subArgs, "--json"];
+  return new Promise((resolve, reject) => {
+    execFile(command, args, { cwd, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        reject(new Error(stderr?.trim() || err.message));
+        return;
+      }
+      try {
+        resolve(JSON.parse(stdout));
+      } catch (parseErr) {
+        reject(new Error(`Invalid JSON from Allfather: ${parseErr.message}`));
+      }
+    });
+  });
+}
+
+async function openLocation(root, relPath, line = 1) {
+  const uri = vscode.Uri.file(path.join(root, relPath));
+  const doc = await vscode.workspace.openTextDocument(uri);
+  const editor = await vscode.window.showTextDocument(doc);
+  const pos = new vscode.Position(Math.max(0, line - 1), 0);
+  editor.selection = new vscode.Selection(pos, pos);
+  editor.revealRange(new vscode.Range(pos, pos), vscode.TextEditorRevealType.InCenter);
+}
+
+async function showHitPicker(root, title, items) {
+  if (!items.length) {
+    vscode.window.showInformationMessage(`${title}: no matches found.`);
+    return;
+  }
+  const picked = await vscode.window.showQuickPick(items, { title, matchOnDescription: true, matchOnDetail: true });
+  if (picked) await openLocation(root, picked.relPath, picked.line);
+}
+
+function activate(context) {
+  const output = vscode.window.createOutputChannel("Allfather");
+
+  // Register MCP Server Definition Provider when supported by the host editor (VS Code 1.99+ / Cursor).
+  if (vscode.lm && typeof vscode.lm.registerMcpServerDefinitionProvider === "function") {
+    const emitter = new vscode.EventEmitter();
+    context.subscriptions.push(
+      emitter,
+      vscode.lm.registerMcpServerDefinitionProvider("allfather.mcp", {
+        onDidChangeMcpServerDefinitions: emitter.event,
+        provideMcpServerDefinitions() {
+          const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+          if (!root) return [];
+          const { command, argsPrefix, watch, rerank } = getConfig();
+          const args = [...argsPrefix, "mcp", "--repo", root];
+          if (watch) args.push("--watch");
+          if (rerank) args.push("--rerank");
+          return [new vscode.McpStdioServerDefinition("Allfather Local Code Search", command, args, {}, "0.2.0")];
+        },
+      }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("allfather")) emitter.fire();
+      }),
+    );
+  }
+
+  context.subscriptions.push(
+    output,
+    vscode.commands.registerCommand("allfather.locateBug", async () => {
+      const root = workspaceRoot();
+      if (!root) return;
+      const query = await vscode.window.showInputBox({
+        prompt: "Describe the bug or paste an error / stack trace",
+        placeHolder: "e.g. redirect drops Authorization header on cross-host retry",
+      });
+      if (!query?.trim()) return;
+      try {
+        const { rerank } = getConfig();
+        const extra = rerank ? ["--rerank"] : [];
+        const res = await vscode.window.withProgress(
+          { location: vscode.ProgressLocation.Notification, title: "Allfather: locating bug…" },
+          () => runAllfatherJson(["locate", root, query, ...extra], root),
+        );
+        const items = (res.hits || []).map((h, i) => ({
+          label: `#${i + 1} ${h.qualname}`,
+          description: `${h.path}:${h.start_line}`,
+          detail: (h.reasons || []).join(" · ") || res.diagnostics?.guidance || "",
+          relPath: h.path,
+          line: h.start_line,
+        }));
+        await showHitPicker(root, `Allfather Locate (${res.diagnostics?.confidence_band || "ranked"})`, items);
+      } catch (err) {
+        output.appendLine(String(err));
+        vscode.window.showErrorMessage(`Allfather locate failed: ${err.message}`);
+      }
+    }),
+
+    vscode.commands.registerCommand("allfather.searchCode", async () => {
+      const root = workspaceRoot();
+      if (!root) return;
+      const query = await vscode.window.showInputBox({
+        prompt: "Structured code search (lang:, path:, sym:, calls:, calledby:, imports:, /regex/)",
+        placeHolder: "e.g. lang:py path:src/ calls:validate /timeout|retry/",
+      });
+      if (!query?.trim()) return;
+      try {
+        const res = await runAllfatherJson(["query", root, query], root);
+        const items = (res.hits || []).map((h) => ({
+          label: h.qualname,
+          description: `${h.path}:${h.start_line}`,
+          detail: (h.reasons || []).join(" · "),
+          relPath: h.path,
+          line: h.start_line,
+        }));
+        await showHitPicker(root, "Allfather Search Code", items);
+      } catch (err) {
+        output.appendLine(String(err));
+        vscode.window.showErrorMessage(`Allfather query failed: ${err.message}`);
+      }
+    }),
+
+    vscode.commands.registerCommand("allfather.findReferences", async () => {
+      const root = workspaceRoot();
+      const editor = vscode.window.activeTextEditor;
+      if (!root || !editor) return;
+      const range = editor.document.getWordRangeAtPosition(editor.selection.active);
+      const sym = range ? editor.document.getText(range) : await vscode.window.showInputBox({ prompt: "Symbol name" });
+      if (!sym?.trim()) return;
+      try {
+        const res = await runAllfatherJson(["refs", root, sym], root);
+        const items = (res.references || []).map((r) => ({
+          label: `${r.path}:${r.line}`,
+          description: r.kind,
+          detail: r.snippet,
+          relPath: r.path,
+          line: r.line,
+        }));
+        await showHitPicker(root, `References to ${sym} (${res.total || 0})`, items);
+      } catch (err) {
+        output.appendLine(String(err));
+        vscode.window.showErrorMessage(`Allfather refs failed: ${err.message}`);
+      }
+    }),
+
+    vscode.commands.registerCommand("allfather.diffImpact", async () => {
+      const root = workspaceRoot();
+      if (!root) return;
+      try {
+        const res = await runAllfatherJson(["impact", root], root);
+        output.clear();
+        output.appendLine(`=== Allfather Diff Impact (${res.ref}) ===`);
+        output.appendLine(`Changed files: ${(res.changed_files || []).length}`);
+        output.appendLine(`Impacted callers: ${(res.impacted_callers || []).length}`);
+        output.appendLine(`Likely forgotten co-changes: ${(res.likely_forgotten_co_changes || []).length}`);
+        output.appendLine(`Recommended tests: ${(res.recommended_tests || []).length}`);
+        output.appendLine("");
+        output.appendLine(JSON.stringify(res, null, 2));
+        output.show(true);
+      } catch (err) {
+        output.appendLine(String(err));
+        vscode.window.showErrorMessage(`Allfather impact failed: ${err.message}`);
+      }
+    }),
+  );
+}
+
+function deactivate() {}
+
+module.exports = { activate, deactivate };

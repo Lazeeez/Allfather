@@ -1,0 +1,19 @@
+{
+  "schema": "diagnostic-component-summary-v1",
+  "scope": "Exploratory component reproduction with authored fixtures/repairs; not full-application reproduction or training labels.",
+  "execution_manifest_sha256": "3040bb5ecfd0ffd91150453d29ab88b515668beb0e21294855646213350b9f24",
+  "results_sha256": "78c27de3ebf24635b5b8c3fca7f5c8fbf4d8401fe7e0558f3b1d582f084de603",
+  "cases": 6,
+  "case_statuses": {
+    "component_wiring_reproduced": 3,
+    "component_reproduced": 2,
+    "not_implemented": 1
+  },
+  "implemented_cases": 5,
+  "component_reproduced": 2,
+  "component_wiring_reproduced": 3,
+  "full_application_reproduced": 0,
+  "seconds": 5.909146799705923,
+  "training_eligible": false,
+  "remaining": "Full application/user-fixture validation, remaining cases, independent review and competing hypotheses before training labels."
+}

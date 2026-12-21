@@ -10,10 +10,10 @@ const GPU_RERANK = !!import.meta.env.VITE_RERANK_SERVER;
 
 /** The browser's journey, each step in plain words first, then the detail for engineers. */
 const JOURNEY: [IconName, string, string, string][] = [
-  ["download", "Fetch", "Allfather downloads the project's code from GitHub: Python, JavaScript, TypeScript, Go, Java and Rust.",
-    "The whole repository arrives as one archive through Allfather's relay, which passes GitHub's own download through; Cloudflare keeps a copy for up to a day so the next load is faster. If the relay is down, the file list comes from GitHub's API and the files sixteen at a time; jsDelivr stands in if GitHub's API is down."],
-  ["code", "Read", "Every file is split into its functions, methods and classes.",
-    "Tree-sitter, compiled to WebAssembly, parses on up to four threads with one grammar per language, unit for unit like the research pipeline's parser. Big repositories are searchable while they are still loading."],
+  ["download", "Fetch", "Allfather loads public GitHub repos, private repos via your own browser-only token, or local folders directly from disk.",
+    "Public repositories arrive as one archive through Allfather's relay, which passes GitHub's download through; Cloudflare keeps a copy for up to a day so the next load is faster. With a personal access token, your browser talks directly to api.github.com and skips the relay and disk cache. Local folders use the File System Access API (with one-click refresh) or directory upload and never leave your machine."],
+  ["code", "Read", "Every file is split into its functions, methods and classes across any programming language.",
+    "Tier 1 uses Tree-sitter compiled to WebAssembly on up to four threads for Python, JS, TS, Go, Java and Rust, unit for unit like the Python engine. Tier 2 parses 45+ more languages (C/C++, C#, Kotlin, Swift, Ruby, PHP, Elixir, Solidity, Vue, etc.) with a zero-WASM structural parser, and Tier 3 chunks any remaining text/code files into clean blocks."],
   ["search", "Index", "A word index is built, so any word in the report can be looked up instantly.",
     "A code-aware BM25 index: snake_case and camelCase names are split into words and also kept whole, so both prose and exact names match."],
   ["rank", "Rank", "A model trained on thousands of real bugs weighs the clues as you type.",

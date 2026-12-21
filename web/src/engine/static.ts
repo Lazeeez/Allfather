@@ -154,10 +154,12 @@ export function embedText(model: StaticModel, text: string): Float32Array {
  * The model file written by scripts/browser_ltr.py: a little-endian uint32 header length, a
  * JSON header {dim, maxTokens, unk, vocab: [...tokens]}, then float32 scales and int8 rows.
  */
-export function parseStaticModel(buf: ArrayBuffer): StaticModel {
+export function parseStaticModel(buf: ArrayBufferLike): StaticModel {
   const view = new DataView(buf);
   const headerLen = view.getUint32(0, true);
-  const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, headerLen))) as {
+  // Copy only the tiny header bytes so TextDecoder also accepts SharedArrayBuffer-backed models.
+  const headerBytes = new Uint8Array(buf, 4, headerLen).slice();
+  const header = JSON.parse(new TextDecoder().decode(headerBytes)) as {
     dim: number; maxTokens: number; unk: number; pad?: number; vocab: string[];
   };
   let at = 4 + headerLen;

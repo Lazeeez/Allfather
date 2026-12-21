@@ -1,0 +1,93 @@
+{
+  "schema": "diagnostic-context-comparison-v1",
+  "before": {
+    "contexts_sha256": "412c352a114c485d513a0e3260727eb526db61c65fa6182f6260d6e64fc2a6dc",
+    "cases": 6,
+    "source_windows": 42,
+    "displayed_characters": 85681,
+    "hermes_title": [
+      {
+        "reason": "report names __init__",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 125
+      },
+      {
+        "reason": "report names __init__",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 296
+      },
+      {
+        "reason": "report names __init__",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 379
+      },
+      {
+        "reason": "report names __init__",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 1379
+      },
+      {
+        "reason": "report names __init__",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 1806
+      },
+      {
+        "reason": "report names __init__",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 1817
+      },
+      {
+        "reason": "report names __init__",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 1835
+      },
+      {
+        "reason": "report names __init__",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 1844
+      }
+    ],
+    "hermes_title_routing_condition_visible": false
+  },
+  "after": {
+    "contexts_sha256": "97505f87aceb8740b43be2ed1557bdf50fc7f446ca396386ab8d2de2245fdc97",
+    "cases": 6,
+    "source_windows": 33,
+    "displayed_characters": 73946,
+    "hermes_title": [
+      {
+        "reason": "report identifier default_aux_model",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 910
+      },
+      {
+        "reason": "report identifier _FAST_MODEL_TASKS",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 5682
+      },
+      {
+        "reason": "file overview",
+        "path": "agent/auxiliary_client.py",
+        "start_line": 1
+      },
+      {
+        "reason": "file overview",
+        "path": "plugins/model-providers/opencode-zen/__init__.py",
+        "start_line": 1
+      },
+      {
+        "reason": "file overview",
+        "path": "pyproject.toml",
+        "start_line": 1
+      },
+      {
+        "reason": "file overview",
+        "path": "setup.py",
+        "start_line": 1
+      }
+    ],
+    "hermes_title_routing_condition_visible": true
+  },
+  "scope": "Descriptive source-window comparison on six exposed cases. Same issue text and commits. No teacher generation or policy-quality measurement; not held-out evidence.",
+  "training_eligible": false
+}

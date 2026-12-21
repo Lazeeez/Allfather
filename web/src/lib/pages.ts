@@ -21,11 +21,11 @@ export interface PageMeta {
 export const PAGE_META: Record<Page, PageMeta> = {
   home: {
     title: "Allfather: find the code behind any bug report",
-    description: "Paste a bug report, get the functions most likely to need the fix. Allfather searches public repositories in Python, JavaScript, TypeScript, Go, Java and Rust, right in your browser.",
+    description: "Paste a bug report, get the functions most likely to need the fix. Allfather searches GitHub repositories (public or private with your token) and local folders in any programming language, right in your browser.",
   },
   search: {
     title: "Search a repository · Allfather",
-    description: "Load any public GitHub repository in Python, JavaScript, TypeScript, Go, Java or Rust, paste a bug report or a stack trace, and see the functions most likely to need the fix, with the evidence for each.",
+    description: "Load any GitHub repository or local folder in any programming language, paste a bug report, stack trace, or structured code query, and see the functions most likely to need the fix, with the evidence for each.",
   },
   benchmarks: {
     title: "Benchmarks · Allfather",

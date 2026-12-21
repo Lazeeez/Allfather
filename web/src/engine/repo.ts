@@ -6,6 +6,7 @@ import { untar } from "./tarball.ts";
 import { LoadError, type RepoRef, encodePath, githubApi, isTestPath, parseRepo } from "./github.ts";
 import { LanguageCensus } from "./languages.ts";
 import { isTestPathAny, type Lang, languageOf } from "./languages-rules.ts";
+import { chunkUniversal, detectAnyLanguage, isUniversalTestPath } from "./universal.ts";
 import type { Unit } from "./types.ts";
 
 export { LoadError, githubUrl, isTestPath, parseRepo } from "./github.ts";
@@ -55,24 +56,32 @@ export interface Parsing {
 
 const BUILD_DIR = /(^|\/)(dist|build|out|\.next|\.nuxt|\.svelte-kit|coverage|target|bower_components|vendor|generated)(\/|$)/i;
 export const PYTHON_ONLY: ReadonlySet<Lang> = new Set<Lang>(["python"]);
-const onlyPython = (languages: ReadonlySet<Lang>) => languages.size === 1 && languages.has("python");
-const kindOf = (languages: ReadonlySet<Lang>) => (onlyPython(languages) ? "Python" : "source");
-const indexable = (path: string, languages: ReadonlySet<Lang>): boolean => {
-  if (onlyPython(languages)) return /\.py$/i.test(path);
+const onlyPython = (languages: ReadonlySet<Lang>, universal = false) => !universal && languages.size === 1 && languages.has("python");
+const kindOf = (languages: ReadonlySet<Lang>, universal = false) => (onlyPython(languages, universal) ? "Python" : "source");
+const indexable = (path: string, languages: ReadonlySet<Lang>, universal = false): boolean => {
+  if (onlyPython(languages, universal)) return /\.py$/i.test(path);
   const lang = languageOf(path);
-  return lang !== null && languages.has(lang) && !BUILD_DIR.test(path);
+  if (lang !== null && languages.has(lang) && !BUILD_DIR.test(path)) return true;
+  if (universal) return detectAnyLanguage(path, true) !== null && !BUILD_DIR.test(path);
+  return false;
 };
-const isTest = (path: string, languages: ReadonlySet<Lang>) => (onlyPython(languages) ? isTestPath(path) : isTestPathAny(path));
-const languageKey = (languages: ReadonlySet<Lang>) => (onlyPython(languages) ? "" : `|r2|${[...languages].sort().join(",")}`);
+const isTest = (path: string, languages: ReadonlySet<Lang>, universal = false) =>
+  universal ? isUniversalTestPath(path) : onlyPython(languages, false) ? isTestPath(path) : isTestPathAny(path);
+const languageKey = (languages: ReadonlySet<Lang>, universal = false) =>
+  universal ? `|u1|${[...languages].sort().join(",")}` : onlyPython(languages, false) ? "" : `|r2|${[...languages].sort().join(",")}`;
 
 export function inlineParsing(parser: Parser | ((lang: Lang) => Promise<Parser>)): Parsing {
   return {
     threads: 1,
     async parse(path, text) {
       const units: Unit[] = [];
-      const lang = languageOf(path) ?? "python";
-      const p = typeof parser === "function" ? await parser(lang) : parser;
-      for (const c of chunkFile(p, text, lang)) if (c.text.trim()) units.push({ ...c, path, id: `${path}::${c.qualname}` });
+      const lang = languageOf(path);
+      if (lang !== null) {
+        const p = typeof parser === "function" ? await parser(lang) : parser;
+        for (const c of chunkFile(p, text, lang)) if (c.text.trim()) units.push({ ...c, path, id: `${path}::${c.qualname}` });
+      } else {
+        for (const c of chunkUniversal(text, path)) if (c.text.trim()) units.push({ ...c, path, id: `${path}::${c.qualname}` });
+      }
       return { units, counts: units.map(unitCounts) };
     },
     count: async (units) => units.map(unitCounts),
@@ -107,22 +116,29 @@ const BLOCKED_HINT = "If you use an ad or privacy blocker, allow api.github.com,
 
 const GITHUB_API = "https://api.github.com";
 
-async function getJSON<T>(url: string): Promise<T> {
+async function getJSON<T>(url: string, token?: string): Promise<T> {
+  const hasToken = !!token?.trim();
   let r: Response;
   try {
-    r = url.startsWith(GITHUB_API) ? await githubApi(url.slice(GITHUB_API.length)) : await fetch(url);
+    r = url.startsWith(GITHUB_API) ? await githubApi(url.slice(GITHUB_API.length), token) : await fetch(url);
   } catch {
     // No response at all: offline, a proxy, or an extension blocking the request.
-    throw new LoadError(`Couldn't reach ${new URL(url).host}.`, { useMirror: true });
+    throw new LoadError(`Couldn't reach ${new URL(url).host}.`, { useMirror: !hasToken });
+  }
+  if (r.status === 401) {
+    throw new LoadError("GitHub rejected the personal access token (HTTP 401). Check that it has not expired and has repository read access.");
   }
   if (r.status === 403 || r.status === 429) {
     const reset = r.headers.get("x-ratelimit-reset");
     const when = reset ? ` until ${new Date(1000 * Number(reset)).toLocaleTimeString()}` : "";
+    if (hasToken) {
+      throw new LoadError(`GitHub denied access (HTTP ${r.status}${when}). Verify your token has Contents read permission for this repository.`);
+    }
     throw new LoadError(`GitHub's API limit for anonymous visitors on your network is used up${when}.`, { useMirror: true });
   }
   if (r.status === 404) throw new NotFound();
   if (r.status === 409) throw new LoadError("This repository is empty.");
-  if (!r.ok) throw new LoadError(`GitHub answered HTTP ${r.status} for ${url}.`, { useMirror: r.status >= 500 });
+  if (!r.ok) throw new LoadError(`GitHub answered HTTP ${r.status} for ${url}.`, { useMirror: !hasToken && r.status >= 500 });
   return r.json() as Promise<T>;
 }
 
@@ -148,7 +164,8 @@ type Tree = { sha: string; url: string; truncated: boolean; tree: { type: string
 // List files: GitHub's tree API, falling back to jsDelivr's listing when the API is
 // rate-limited or unreachable. One API request per repository: anonymous visitors get 60
 // an hour, and HEAD (the default branch) works for both the tree API and raw file URLs.
-export async function listFiles({ owner, name, ref }: RepoRef, signal: AbortSignal | null = null): Promise<Listing> {
+export async function listFiles({ owner, name, ref }: RepoRef, signal: AbortSignal | null = null, token?: string): Promise<Listing> {
+  const pat = token?.trim() || undefined;
   const candidates = refCandidates(ref);
   const stopIfCancelled = () => {
     if (signal?.aborted) throw new LoadError("Loading cancelled.", { cancelled: true });
@@ -158,7 +175,7 @@ export async function listFiles({ owner, name, ref }: RepoRef, signal: AbortSign
       stopIfCancelled();
       let tree: Tree;
       try {
-        tree = await getJSON<Tree>(`https://api.github.com/repos/${owner}/${name}/git/trees/${encodeURIComponent(branch)}?recursive=1`);
+        tree = await getJSON<Tree>(`https://api.github.com/repos/${owner}/${name}/git/trees/${encodeURIComponent(branch)}?recursive=1`, pat);
       } catch (err) {
         if (err instanceof NotFound) continue;
         throw err;
@@ -169,14 +186,18 @@ export async function listFiles({ owner, name, ref }: RepoRef, signal: AbortSign
         owner: canonical?.[1] ?? owner, name: canonical?.[2] ?? name, branch, scope,
         // mode 120000 is a symlink: its "content" is the target path, not code
         files: tree.tree.filter((t) => t.type === "blob" && t.mode !== "120000").map((t) => ({ path: t.path, size: t.size ?? 0 })),
-        truncated: tree.truncated, via: "GitHub API",
+        truncated: tree.truncated, via: pat ? "GitHub API (private token)" : "GitHub API",
         sha: tree.sha, // the tree hash identifies this exact snapshot: a perfect, never-stale cache key
       };
     }
-    throw new LoadError(ref ? `Couldn't find ${owner}/${name} at "${ref}". Check the branch name; private repositories can't be searched.`
-      : `Couldn't find ${owner}/${name}. Check the spelling; private repositories can't be searched.`);
+    if (pat) {
+      throw new LoadError(ref ? `Couldn't find ${owner}/${name} at "${ref}". Check the branch name and that your token has access.`
+        : `Couldn't find ${owner}/${name}. Check the spelling and that your token has Contents read access.`);
+    }
+    throw new LoadError(ref ? `Couldn't find ${owner}/${name} at "${ref}". Check the branch name; for private repositories, add a personal access token or open a local folder.`
+      : `Couldn't find ${owner}/${name}. Check the spelling; for private repositories, add a personal access token or open a local folder.`);
   } catch (err) {
-    if (!(err instanceof LoadError && err.useMirror)) throw err;
+    if (pat || !(err instanceof LoadError && err.useMirror)) throw err;
     const tries: [string, string | null][] = ref ? candidates : ["main", "master", "develop", "trunk"].map((b) => [b, null]);
     for (const [branch, scope] of tries) {
       stopIfCancelled();
@@ -199,7 +220,23 @@ export async function listFiles({ owner, name, ref }: RepoRef, signal: AbortSign
   }
 }
 
-async function fetchText(owner: string, name: string, branch: string, path: string): Promise<string | null> {
+async function fetchText(owner: string, name: string, branch: string, path: string, token?: string): Promise<string | null> {
+  const pat = token?.trim();
+  if (pat) {
+    try {
+      const refParam = branch && branch !== "HEAD" ? `?ref=${encodeURIComponent(branch)}` : "";
+      const r = await fetch(`https://api.github.com/repos/${owner}/${name}/contents/${encodePath(path)}${refParam}`, {
+        headers: {
+          Authorization: `Bearer ${pat}`,
+          Accept: "application/vnd.github.raw+json",
+        },
+      });
+      if (r.ok) return await r.text();
+    } catch {
+      return null;
+    }
+    return null;
+  }
   const urls = [`https://raw.githubusercontent.com/${owner}/${name}/${encodePath(branch)}/${encodePath(path)}`];
   // jsDelivr has no HEAD; without a version it serves the latest tag, which could be different
   // code from the rest of the snapshot. Better a reported missing file than a mixed snapshot.
@@ -219,25 +256,32 @@ async function fetchText(owner: string, name: string, branch: string, path: stri
  * The Python files to index. Tests are left out unless asked for (or unless tests are all
  * there is); over the browser budget, the project's own code is kept first, in path order.
  */
-export function selectFiles(listing: Pick<Listing, "files" | "scope">, includeTests: boolean, notes: string[], languages: ReadonlySet<Lang> = PYTHON_ONLY): Entry[] {
+export function selectFiles(
+  listing: Pick<Listing, "files" | "scope">,
+  includeTests: boolean,
+  notes: string[],
+  languages: ReadonlySet<Lang> = PYTHON_ONLY,
+  universal = false,
+): Entry[] {
   const scope = listing.scope?.replace(/\/+$/, "");
   const census = new LanguageCensus();
   for (const f of listing.files) if (!scope || f.path.startsWith(`${scope}/`)) census.add(f.path);
-  let py = listing.files.filter((f) => indexable(f.path, languages) && !SKIP_DIR.test(f.path) && (!scope || f.path.startsWith(`${scope}/`)));
+  let py = listing.files.filter((f) => indexable(f.path, languages, universal) && !SKIP_DIR.test(f.path) && (!scope || f.path.startsWith(`${scope}/`)));
   const big = py.filter((f) => f.size > LIMITS.maxFileBytes).length;
   py = py.filter((f) => f.size <= LIMITS.maxFileBytes).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  let files = includeTests ? py : py.filter((f) => !isTest(f.path, languages));
+  let files = includeTests ? py : py.filter((f) => !isTest(f.path, languages, universal));
   if (!files.length && py.length) {
     files = py;
-    notes.push(onlyPython(languages) ? "This repository's Python code is all tests, so they're included." : "This repository's code is all tests, so they're included.");
+    notes.push(onlyPython(languages, universal) ? "This repository's Python code is all tests, so they're included." : "This repository's code is all tests, so they're included.");
   }
   if (!files.length) {
-    if (onlyPython(languages)) throw new LoadError(scope ? `No Python files under ${scope}/.` : census.noPython());
+    if (onlyPython(languages, universal)) throw new LoadError(scope ? `No Python files under ${scope}/.` : census.noPython());
+    if (universal) throw new LoadError(scope ? `No searchable source files under ${scope}/.` : "No searchable source files found in this repository.");
     throw new LoadError(scope ? `No code Allfather can read under ${scope}/.` : census.noneSupported(languages));
   }
-  const languageNote = census.note(languages);
+  const languageNote = universal ? null : census.note(languages);
   if (languageNote) notes.push(languageNote);
-  if (big) notes.push(`Skipped ${big} ${kindOf(languages)} file${big > 1 ? "s" : ""} over 1 MB (usually generated code).`);
+  if (big) notes.push(`Skipped ${big} ${kindOf(languages, universal)} file${big > 1 ? "s" : ""} over 1 MB (usually generated code).`);
   const ordered = [...files.filter((f) => !SECONDARY.test(f.path)), ...files.filter((f) => SECONDARY.test(f.path))];
   const kept: Entry[] = [];
   let bytes = 0;
@@ -247,7 +291,7 @@ export function selectFiles(listing: Pick<Listing, "files" | "scope">, includeTe
     bytes += f.size;
   }
   if (kept.length < files.length) {
-    notes.push(`Indexed ${kept.length.toLocaleString()} of ${files.length.toLocaleString()} ${kindOf(languages)} files to stay within browser limits; docs, examples and vendored code went first.`);
+    notes.push(`Indexed ${kept.length.toLocaleString()} of ${files.length.toLocaleString()} ${kindOf(languages, universal)} files to stay within browser limits; docs, examples and vendored code went first.`);
   }
   return kept;
 }
@@ -324,14 +368,14 @@ class Collector {
 }
 
 /** One request per file, sixteen at a time. `only` limits it to some files (after an archive). */
-async function downloadFiles(c: Collector, parsing: Parsing, listing: Listing, only?: number[]): Promise<void> {
+async function downloadFiles(c: Collector, parsing: Parsing, listing: Listing, only?: number[], token?: string): Promise<void> {
   const todo = only ?? c.files.map((_, i) => i);
   let next = 0;
   async function worker(): Promise<void> {
     while (next < todo.length) {
       if (c.signal?.aborted) throw new LoadError("Loading cancelled.", { cancelled: true });
       const i = todo[next++];
-      await c.add(i, await fetchText(listing.owner, listing.name, listing.branch, c.files[i].path), parsing);
+      await c.add(i, await fetchText(listing.owner, listing.name, listing.branch, c.files[i].path, token), parsing);
     }
   }
   await Promise.all(Array.from({ length: Math.min(LIMITS.concurrency, todo.length) }, worker));
@@ -376,6 +420,7 @@ interface LoadOptions {
   signal: AbortSignal | null;
   partial?: Partial;
   languages: ReadonlySet<Lang>;
+  universal?: boolean;
 }
 
 const byPath = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
@@ -383,7 +428,7 @@ const byPath = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 async function readArchive(
   parsing: Parsing, owner: string, name: string, branch: string, scope: string | null, url: string, options: LoadOptions,
 ): Promise<LoadedRepo | "missing" | null> {
-  const { includeTests, progress, cache, signal, partial, languages } = options;
+  const { includeTests, progress, cache, signal, partial, languages, universal = false } = options;
   let response: Response;
   try {
     response = await fetch(url, { signal: signal ?? undefined });
@@ -399,7 +444,7 @@ async function readArchive(
   const census = new LanguageCensus();
   const wanted = (path: string) => {
     if (path.startsWith(folder)) census.add(path);
-    return indexable(path, languages) && !SKIP_DIR.test(path) && path.startsWith(folder);
+    return indexable(path, languages, universal) && !SKIP_DIR.test(path) && path.startsWith(folder);
   };
   const decoder = new TextDecoder();
   const parsed = new Map<string, Parsed>();
@@ -454,13 +499,13 @@ async function readArchive(
   try {
     const files = untar(response.body, wanted, async (hash) => {
       commit = hash;
-      key = `v3|${repo}@commit:${hash}|${scope ?? ""}|${includeTests ? "tests" : "src"}${languageKey(languages)}`;
+      key = `v3|${repo}@commit:${hash}|${scope ?? ""}|${includeTests ? "tests" : "src"}${languageKey(languages, universal)}`;
       cached = cache ? await cache.get(key) : undefined;
       return !cached;
     });
     for await (const file of files) {
       if (signal?.aborted) throw new LoadError("Loading cancelled.", { cancelled: true });
-      if (!includeTests && isTest(file.path, languages)) continue;
+      if (!includeTests && isTest(file.path, languages, universal)) continue;
       const size = file.data.length;
       if (size > LIMITS.maxFileBytes) {
         oversized++;
@@ -503,14 +548,14 @@ async function readArchive(
   }
   if (!eligible) return null;
   const { units, counts } = gather();
-  if (!units.length) throw new LoadError(`These ${kindOf(languages)} files contain no functions or classes to search.`);
+  if (!units.length) throw new LoadError(`These ${kindOf(languages, universal)} files contain no functions or classes to search.`);
   const notes: string[] = [];
-  if (oversized) notes.push(`Skipped ${oversized} ${kindOf(languages)} file${oversized > 1 ? "s" : ""} over 1 MB (usually generated code).`);
+  if (oversized) notes.push(`Skipped ${oversized} ${kindOf(languages, universal)} file${oversized > 1 ? "s" : ""} over 1 MB (usually generated code).`);
   if (kept < eligible) {
-    notes.push(`Indexed ${kept.toLocaleString()} of ${eligible.toLocaleString()} ${kindOf(languages)} files to stay within browser limits; docs, examples and vendored code went first.`);
+    notes.push(`Indexed ${kept.toLocaleString()} of ${eligible.toLocaleString()} ${kindOf(languages, universal)} files to stay within browser limits; docs, examples and vendored code went first.`);
   }
   if (unparsed) notes.push(`${unparsed} file${unparsed > 1 ? "s" : ""} could not be parsed.`);
-  const languageNote = census.note(languages);
+  const languageNote = universal ? null : census.note(languages);
   if (languageNote) notes.push(languageNote);
   if (key && cache) {
     await cache.put(key, units);
@@ -538,34 +583,39 @@ async function loadFromArchive(
 /** Download, parse and index a repository; a revisit of the same snapshot hits `cache`. */
 export async function loadRepo(
   parsing: Parsing, input: string,
-  { includeTests = false, progress = () => {}, cache = null, signal = null, partial, archive, languages = PYTHON_ONLY }:
+  { includeTests = false, progress = () => {}, cache = null, signal = null, partial, archive, languages = PYTHON_ONLY, universal = false, token }:
     {
       includeTests?: boolean; progress?: Progress; cache?: RepoCache | null; signal?: AbortSignal | null; partial?: Partial;
       languages?: ReadonlySet<Lang>;
+      universal?: boolean;
+      /** Optional client-only GitHub PAT for private repositories (never sent to proxy or cached on disk). */
+      token?: string;
       /** URL of the repository's .tar.gz through a CORS relay, if one is configured. */
       archive?: (owner: string, name: string, ref: string) => string;
     } = {},
 ): Promise<LoadedRepo> {
+  const pat = token?.trim() || undefined;
+  const activeCache = pat ? null : cache;
   const ref = parseRepo(input);
-  if (archive) {
-    const loaded = await loadFromArchive(parsing, ref, archive, { includeTests, progress, cache, signal, partial, languages });
+  if (archive && !pat) {
+    const loaded = await loadFromArchive(parsing, ref, archive, { includeTests, progress, cache: activeCache, signal, partial, languages, universal });
     if (loaded) return loaded;
   }
   progress("Listing files", 0, 1);
   const refKey = `${ref.owner}/${ref.name}@${ref.ref ?? ""}`.toLowerCase();
-  let listing = await cache?.getListing?.(refKey);
+  let listing = await activeCache?.getListing?.(refKey);
   if (!listing) {
-    listing = await listFiles(ref, signal);
-    void cache?.putListing?.(refKey, listing);
+    listing = await listFiles(ref, signal, pat);
+    void activeCache?.putListing?.(refKey, listing);
   }
-  const notes: string[] = [];
+  const notes: string[] = pat ? ["Private token: fetched directly from GitHub in this tab and never cached on disk."] : [];
   if (listing.truncated) notes.push("GitHub truncated the file list for this very large repository; some files are missing.");
-  const kept = selectFiles(listing, includeTests, notes, languages);
+  const kept = selectFiles(listing, includeTests, notes, languages, universal);
 
   const repo = `${listing.owner}/${listing.name}`;
-  const key = listing.sha ? `v3|${repo}@${listing.sha}|${listing.scope ?? ""}|${includeTests ? "tests" : "src"}${languageKey(languages)}` : null;
+  const key = listing.sha ? `v3|${repo}@${listing.sha}|${listing.scope ?? ""}|${includeTests ? "tests" : "src"}${languageKey(languages, universal)}` : null;
   const t0 = performance.now();
-  let loaded = key && cache ? await cache.get(key) : undefined;
+  let loaded = key && activeCache ? await activeCache.get(key) : undefined;
   const fromCache = !!loaded;
   let counts: TermCounts[];
   if (loaded) {
@@ -573,12 +623,12 @@ export async function loadRepo(
     counts = await parsing.count(loaded);
   } else {
     const c = new Collector(kept, listing, progress, signal, partial);
-    const rest = archive ? await downloadArchive(c, parsing, archive(listing.owner, listing.name, listing.branch)) : undefined;
-    if (!rest || rest.length) await downloadFiles(c, parsing, listing, rest);
+    const rest = archive && !pat ? await downloadArchive(c, parsing, archive(listing.owner, listing.name, listing.branch)) : undefined;
+    if (!rest || rest.length) await downloadFiles(c, parsing, listing, rest, pat);
     c.notes(notes);
     ({ units: loaded, counts } = c.gather());
-    if (!loaded.length) throw new LoadError(`These ${kindOf(languages)} files contain no functions or classes to search.`);
-    if (key && cache) await cache.put(key, loaded);
+    if (!loaded.length) throw new LoadError(`These ${kindOf(languages, universal)} files contain no functions or classes to search.`);
+    if (key && activeCache) await activeCache.put(key, loaded);
     progress("Building the index", 0, 1);
   }
   const t1 = performance.now();
@@ -586,6 +636,87 @@ export async function loadRepo(
   return {
     repo, branch: listing.branch, scope: listing.scope, via: listing.via, sha: listing.sha,
     files: new Set(loaded.map((u) => u.path)).size, units: loaded, index, notes, fromCache,
+    timings: { loadMs: t1 - t0, indexMs: performance.now() - t1 },
+  };
+}
+
+export interface LocalSourceFile {
+  path: string;
+  text: string;
+  size: number;
+}
+
+/** Parse and index a developer's local folder entirely in-browser without uploading any code. */
+export async function loadLocalRepo(
+  parsing: Parsing,
+  folderName: string,
+  sourceFiles: readonly LocalSourceFile[],
+  { includeTests = false, progress = () => {}, cache = null, signal = null, partial, languages = PYTHON_ONLY, universal = false }: {
+    includeTests?: boolean;
+    progress?: Progress;
+    cache?: RepoCache | null;
+    signal?: AbortSignal | null;
+    partial?: Partial;
+    languages?: ReadonlySet<Lang>;
+    universal?: boolean;
+  } = {},
+): Promise<LoadedRepo> {
+  const safeName = folderName.trim().replace(/[^A-Za-z0-9_.-]+/g, "-") || "workspace";
+  const repo = `local/${safeName}`;
+  const notes: string[] = ["Local folder: source stays entirely in this browser tab and is never uploaded."];
+  const listing: Listing = {
+    owner: "local",
+    name: safeName,
+    branch: "working-tree",
+    scope: null,
+    files: sourceFiles.map((f) => ({ path: f.path, size: f.size })),
+    truncated: false,
+    via: "local folder",
+    sha: null,
+  };
+  const kept = selectFiles(listing, includeTests, notes, languages, universal);
+  const byPathText = new Map(sourceFiles.map((f) => [f.path, f.text]));
+  const fingerprint = await digest(kept.map((f) => `${f.path}\0${byPathText.get(f.path) ?? ""}`).join("\0"));
+  const sha = `local-${fingerprint}`;
+  const key = `v3|local|${repo}@${sha}|${includeTests ? "tests" : "src"}${languageKey(languages, universal)}`;
+  const t0 = performance.now();
+  let units = cache ? await cache.get(key) : undefined;
+  const fromCache = !!units;
+  let counts: TermCounts[];
+  if (units) {
+    progress("Building the index", 0, 1);
+    counts = await parsing.count(units);
+  } else {
+    const c = new Collector(kept, listing, progress, signal, partial);
+    let inFlight: Promise<void>[] = [];
+    for (let i = 0; i < kept.length; i++) {
+      if (signal?.aborted) throw new LoadError("Loading cancelled.", { cancelled: true });
+      inFlight.push(c.add(i, byPathText.get(kept[i].path) ?? null, parsing));
+      if (inFlight.length >= 8 * parsing.threads) {
+        await Promise.all(inFlight);
+        inFlight = [];
+      }
+    }
+    await Promise.all(inFlight);
+    c.notes(notes);
+    ({ units, counts } = c.gather());
+    if (!units.length) throw new LoadError(`These ${kindOf(languages, universal)} files contain no functions or classes to search.`);
+    if (cache) await cache.put(key, units);
+    progress("Building the index", 0, 1);
+  }
+  const t1 = performance.now();
+  const index = new BM25(units, { counts });
+  return {
+    repo,
+    branch: "working-tree",
+    scope: null,
+    via: "local folder",
+    sha,
+    files: new Set(units.map((u) => u.path)).size,
+    units,
+    index,
+    notes,
+    fromCache,
     timings: { loadMs: t1 - t0, indexMs: performance.now() - t1 },
   };
 }

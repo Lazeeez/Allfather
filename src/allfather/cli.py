@@ -420,6 +420,269 @@ def cmd_search(args: argparse.Namespace) -> None:
         print(f"{i:>3}. {item}")
 
 
+def cmd_locate(args: argparse.Namespace) -> None:
+    from allfather.local import (
+        LocalEngine,
+        default_assets_dir,
+        default_reranker_adapter,
+        format_context_pack,
+    )
+
+    query = " ".join(args.query)
+    if args.file:
+        query = Path(args.file).read_text(encoding="utf-8")
+    if not query.strip():
+        sys.exit("give a query string or --file")
+    adapter = (
+        args.rerank_adapter
+        if args.rerank_adapter
+        else (default_reranker_adapter() if args.rerank else None)
+    )
+    engine = LocalEngine(
+        root=args.path,
+        assets_dir=args.assets or default_assets_dir(),
+        use_semantic=not args.no_semantic,
+        rerank_adapter=adapter,
+    )
+    res = engine.locate(
+        query,
+        top_k_results=args.k,
+        include_tests=args.include_tests,
+        scope=args.scope,
+        include_text=args.context_pack or args.with_source,
+    )
+    if args.json:
+        print(json.dumps(res.to_dict(include_text=args.with_source), indent=2))
+        return
+    if args.context_pack:
+        print(format_context_pack(res, query, max_functions=args.k))
+        return
+    d = res.diagnostics
+    conf = (
+        f"{d.confidence_band} ({round(d.confidence * 100)}%)"
+        if d.confidence is not None
+        else "too_short"
+    )
+    print(
+        f"{res.root}  [{res.stage}]  {res.files_indexed} files / {res.units_indexed} units  "
+        f"index {res.index_ms:.0f} ms  query {res.query_ms:.1f} ms"
+    )
+    print(f"confidence: {conf}  |  {d.guidance}\n")
+    if args.files:
+        for i, fh in enumerate(res.files, start=1):
+            fns = ", ".join(fh.functions[:3])
+            print(f"{i:>2}. {fh.path}" + (f"  ({fns})" if fns else ""))
+        return
+    for i, hit in enumerate(res.hits, start=1):
+        why = ", ".join(f"{lbl} {val:+.2f}" for lbl, val in hit.why[:2])
+        meta = f"  [{', '.join(hit.reasons)}]" if hit.reasons else ""
+        print(f"{i:>2}. {hit.path}:{hit.start_line}-{hit.end_line}  {hit.qualname}{meta}")
+        if why:
+            print(f"      why: {why}")
+        if hit.callers or hit.callees:
+            parts = []
+            if hit.callers:
+                parts.append(f"callers: {', '.join(hit.callers[:3])}")
+            if hit.callees:
+                parts.append(f"callees: {', '.join(hit.callees[:3])}")
+            print(f"      {' | '.join(parts)}")
+    if res.co_changes:
+        print("\nFrequently co-changed files:")
+        for c in res.co_changes[:4]:
+            print(f"  - {c['path']}  ({c['shared_commits']}x with {c['with']})")
+    if res.related_tests:
+        print("\nRelated tests:")
+        for t in res.related_tests[:4]:
+            print(f"  - {t['path']}  ({'; '.join(t['reasons'])})")
+
+
+def cmd_query(args: argparse.Namespace) -> None:
+    from allfather.local import LocalEngine, default_assets_dir
+
+    query = " ".join(args.query)
+    if not query.strip():
+        sys.exit("give a structured code-search query")
+    engine = LocalEngine(
+        root=args.path,
+        assets_dir=args.assets or default_assets_dir(),
+        use_semantic=not args.no_semantic,
+    )
+    res = engine.search_code(
+        query,
+        top_k_results=args.k,
+        scope=args.scope,
+        regex=args.regex,
+        case_sensitive=args.case_sensitive,
+        include_modules=not args.no_modules,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return
+    if "error" in res:
+        sys.exit(res["error"])
+    print(
+        f"{res['total_matched']} matches  (index {res['index_ms']:.0f} ms, query {res['query_ms']:.1f} ms)\n"
+    )
+    for i, h in enumerate(res["hits"], start=1):
+        print(
+            f"{i:>2}. {h['path']}:{h['start_line']}-{h['end_line']}  {h['qualname']} ({h['kind']})"
+        )
+        for m in h["matches"][:2]:
+            print(f"      L{m['line']}: {m['text']}")
+
+
+def cmd_refs(args: argparse.Namespace) -> None:
+    from allfather.local import LocalEngine, default_assets_dir
+
+    engine = LocalEngine(
+        root=args.path,
+        assets_dir=args.assets or default_assets_dir(),
+        use_semantic=False,
+    )
+    res = engine.find_references(
+        args.symbol,
+        scope=args.scope,
+        include_tests=not args.no_tests,
+        limit=args.limit,
+    )
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return
+    print(f"{res['total']} AST references to `{res['target_name']}` ({res['query_ms']:.1f} ms)\n")
+    for r in res["references"]:
+        print(f"  [{r['kind']:<10}] {r['path']}:{r['line']}  ({r['enclosing']})")
+        if r["snippet"]:
+            print(f"               {r['snippet']}")
+
+
+def cmd_cochange(args: argparse.Namespace) -> None:
+    from allfather.local import LocalEngine, default_assets_dir
+
+    engine = LocalEngine(
+        root=args.path,
+        assets_dir=args.assets or default_assets_dir(),
+        use_semantic=False,
+    )
+    res = engine.co_change_neighbors(args.target, limit=args.limit, include_tests=not args.no_tests)
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return
+    print(
+        f"{res['path']}  (90d churn: {res['churn_90d']}, 365d churn: {res['churn_365d']}, "
+        f"fix commits: {res['fix_churn_365d']})"
+    )
+    if res["co_changes"]:
+        print("\nCo-changed files:")
+        for c in res["co_changes"]:
+            print(
+                f"  - {c['path']}  (shared={c['shared_commits']}, conf={round(c['confidence'] * 100)}%)"
+            )
+    if res["imports"]:
+        print(f"\nImports: {', '.join(res['imports'][:8])}")
+    if res["imported_by"]:
+        print(f"Imported by: {', '.join(res['imported_by'][:8])}")
+    if res["related_tests"]:
+        print("\nRelated tests:")
+        for t in res["related_tests"]:
+            print(f"  - {t['path']}  ({'; '.join(t['reasons'])})")
+
+
+def cmd_impact(args: argparse.Namespace) -> None:
+    from allfather.local import LocalEngine, default_assets_dir
+
+    engine = LocalEngine(
+        root=args.path,
+        assets_dir=args.assets or default_assets_dir(),
+        use_semantic=False,
+    )
+    res = engine.diff_impact(ref=args.ref, depth=args.depth, limit=args.limit)
+    if args.json:
+        print(json.dumps(res, indent=2))
+        return
+    print(
+        f"Diff impact ({res['ref']}) — {len(res['changed_files'])} changed files, "
+        f"{len(res['modified_symbols'])} modified symbols ({res['query_ms']:.1f} ms)"
+    )
+    if res["modified_symbols"]:
+        print("\nModified symbols:")
+        for s in res["modified_symbols"]:
+            print(f"  - {s['id']} ({s['start_line']}-{s['end_line']})")
+    if res["impacted_callers"]:
+        print("\nImpacted callers:")
+        for c in res["impacted_callers"]:
+            print(f"  - {c['id']}  (calls {', '.join(c['calls_modified'][:2])})")
+    if res["likely_forgotten_co_changes"]:
+        print("\nLikely forgotten co-changes:")
+        for f in res["likely_forgotten_co_changes"]:
+            print(
+                f"  - {f['path']}  ({f['shared_commits']}x with {f['co_changed_with']}, "
+                f"conf {round(f['confidence'] * 100)}%)"
+            )
+    if res["recommended_tests"]:
+        print("\nRecommended tests:")
+        for t in res["recommended_tests"]:
+            print(f"  - {t['path']}  ({'; '.join(t['reasons'])})")
+
+
+def cmd_inspect(args: argparse.Namespace) -> None:
+    from allfather.local import LocalEngine, default_assets_dir
+
+    engine = LocalEngine(
+        root=args.path,
+        assets_dir=args.assets or default_assets_dir(),
+        use_semantic=False,
+    )
+    info = engine.inspect_symbol(args.symbol, context_lines=args.context)
+    if info is None:
+        sys.exit(f"symbol not found or ambiguous: {args.symbol}")
+    if args.json:
+        print(json.dumps(info, indent=2))
+        return
+    print(f"{info['id']} ({info['kind']})  {info['path']}:{info['start_line']}-{info['end_line']}")
+    if info["callers"]:
+        print(f"callers: {', '.join(info['callers'][:8])}")
+    if info["callees"]:
+        print(f"callees: {', '.join(info['callees'][:8])}")
+    print("-" * 60)
+    print(info["text"])
+
+
+def cmd_probe(args: argparse.Namespace) -> None:
+    from allfather.diagnosis.probes import execute_probe_local
+
+    params = json.loads(args.params)
+    payload = {
+        "id": args.id,
+        "kind": args.kind,
+        "path": args.target_path,
+        "description": args.description,
+        "params": params,
+    }
+    out = execute_probe_local(args.repo_path, payload)
+    print(json.dumps(out, indent=2))
+    if out.get("status") != "ok":
+        sys.exit(1)
+
+
+def cmd_mcp(args: argparse.Namespace) -> None:
+    from allfather.local import default_reranker_adapter
+    from allfather.mcp import serve_stdio
+
+    adapter = (
+        args.rerank_adapter
+        if args.rerank_adapter
+        else (default_reranker_adapter() if args.rerank else None)
+    )
+    code = serve_stdio(
+        args.path,
+        assets_dir=args.assets,
+        use_semantic=not args.no_semantic,
+        rerank_adapter=adapter,
+        watch=args.watch,
+    )
+    raise SystemExit(code)
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="allfather")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -545,6 +808,104 @@ def main(argv: list[str] | None = None) -> None:
     se.add_argument("-k", type=int, default=10)
     se.add_argument("--cache", type=Path, default=DEFAULT_CACHE)
     se.set_defaults(func=cmd_search)
+
+    loc = sub.add_parser("locate", help="localize a bug in any local repository (offline cascade)")
+    loc.add_argument("query", nargs="*", help="bug report, error message, or description")
+    loc.add_argument("--path", type=Path, default=Path("."), help="local repository directory")
+    loc.add_argument("--file", type=Path, help="read query text from a file")
+    loc.add_argument("--scope", help="restrict search to a relative subfolder")
+    loc.add_argument("--include-tests", action="store_true", help="include test files")
+    loc.add_argument("--no-semantic", action="store_true", help="skip static embeddings")
+    loc.add_argument(
+        "--rerank",
+        action="store_true",
+        help="run local Qwen3 cross-encoder reranker over top 50 (requires dense extra + adapter)",
+    )
+    loc.add_argument("--rerank-adapter", type=Path, help="explicit path to a local LoRA adapter")
+    loc.add_argument("--files", action="store_true", help="show ranked files instead of functions")
+    loc.add_argument("--with-source", action="store_true", help="include function source in JSON")
+    loc.add_argument("--context-pack", action="store_true", help="emit Markdown agent context pack")
+    loc.add_argument("--json", action="store_true", help="emit structured JSON output")
+    loc.add_argument("-k", type=int, default=10, help="number of results")
+    loc.add_argument(
+        "--assets", type=Path, help="directory containing ranker.json/static-model.bin"
+    )
+    loc.set_defaults(func=cmd_locate)
+
+    ins = sub.add_parser("inspect", help="inspect a symbol's source and call-graph neighbors")
+    ins.add_argument("symbol", help="path::qualname (or unique qualname)")
+    ins.add_argument("--path", type=Path, default=Path("."), help="local repository directory")
+    ins.add_argument("--context", type=int, default=0, help="extra surrounding lines")
+    ins.add_argument("--json", action="store_true")
+    ins.add_argument("--assets", type=Path)
+    ins.set_defaults(func=cmd_inspect)
+
+    prb = sub.add_parser("probe", help="run a safe read-only typed diagnostic probe locally")
+    prb.add_argument("--kind", required=True)
+    prb.add_argument("--target-path", required=True, help="relative file path inside the repo")
+    prb.add_argument("--params", required=True, help="JSON object of probe parameters")
+    prb.add_argument("--id", default="p1")
+    prb.add_argument("--description", default="ad-hoc diagnostic probe")
+    prb.add_argument("--repo-path", type=Path, default=Path("."))
+    prb.set_defaults(func=cmd_probe)
+
+    mcp = sub.add_parser("mcp", help="start Allfather as an MCP stdio server for coding agents")
+    mcp.add_argument("--path", type=Path, default=Path("."), help="local repository directory")
+    mcp.add_argument(
+        "--assets", type=Path, help="directory containing ranker.json/static-model.bin"
+    )
+    mcp.add_argument("--no-semantic", action="store_true")
+    mcp.add_argument(
+        "--watch",
+        action="store_true",
+        help="keep the local index warm in a background watcher thread",
+    )
+    mcp.add_argument("--rerank", action="store_true", help="enable local cross-encoder reranking")
+    mcp.add_argument("--rerank-adapter", type=Path, help="explicit path to a local LoRA adapter")
+    mcp.set_defaults(func=cmd_mcp)
+
+    qry = sub.add_parser(
+        "query", help="dual-mode structured code search (filters, regex, semantic)"
+    )
+    qry.add_argument("query", nargs="+", help="query with optional lang:/path:/sym:/calls:/regex")
+    qry.add_argument("--path", type=Path, default=Path("."))
+    qry.add_argument("--scope")
+    qry.add_argument("--regex", action="store_true")
+    qry.add_argument("--case-sensitive", action="store_true")
+    qry.add_argument("--no-modules", action="store_true")
+    qry.add_argument("--no-semantic", action="store_true")
+    qry.add_argument("-k", type=int, default=20)
+    qry.add_argument("--json", action="store_true")
+    qry.add_argument("--assets", type=Path)
+    qry.set_defaults(func=cmd_query)
+
+    refs = sub.add_parser("refs", help="find AST-accurate symbol references across all 6 languages")
+    refs.add_argument("symbol", help="symbol name or path::qualname")
+    refs.add_argument("--path", type=Path, default=Path("."))
+    refs.add_argument("--scope")
+    refs.add_argument("--no-tests", action="store_true")
+    refs.add_argument("--limit", type=int, default=50)
+    refs.add_argument("--json", action="store_true")
+    refs.add_argument("--assets", type=Path)
+    refs.set_defaults(func=cmd_refs)
+
+    coc = sub.add_parser("cochange", help="git co-change partners, imports, and related tests")
+    coc.add_argument("target", help="file path or path::qualname")
+    coc.add_argument("--path", type=Path, default=Path("."))
+    coc.add_argument("--no-tests", action="store_true")
+    coc.add_argument("--limit", type=int, default=8)
+    coc.add_argument("--json", action="store_true")
+    coc.add_argument("--assets", type=Path)
+    coc.set_defaults(func=cmd_cochange)
+
+    imp = sub.add_parser("impact", help="analyze git diff blast radius and recommended tests")
+    imp.add_argument("--ref", help="git ref or range (defaults to working tree vs HEAD)")
+    imp.add_argument("--path", type=Path, default=Path("."))
+    imp.add_argument("--depth", type=int, default=2)
+    imp.add_argument("--limit", type=int, default=15)
+    imp.add_argument("--json", action="store_true")
+    imp.add_argument("--assets", type=Path)
+    imp.set_defaults(func=cmd_impact)
 
     args = parser.parse_args(argv)
     args.func(args)

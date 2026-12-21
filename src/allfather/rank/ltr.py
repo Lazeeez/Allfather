@@ -156,18 +156,18 @@ def ranking_metrics(
     return {k: round(v / len(data.group), 4) for k, v in out.items()}
 
 
-LGBM_PARAMS = dict(
-    objective="lambdarank",
-    learning_rate=0.03,
-    num_leaves=15,
-    min_child_samples=40,
-    colsample_bytree=0.8,
-    subsample=0.8,
-    subsample_freq=1,
-    reg_lambda=1.0,
-    lambdarank_truncation_level=20,
-    verbose=-1,
-)
+LGBM_PARAMS = {
+    "objective": "lambdarank",
+    "learning_rate": 0.03,
+    "num_leaves": 15,
+    "min_child_samples": 40,
+    "colsample_bytree": 0.8,
+    "subsample": 0.8,
+    "subsample_freq": 1,
+    "reg_lambda": 1.0,
+    "lambdarank_truncation_level": 20,
+    "verbose": -1,
+}
 
 
 def project_folds(qids: Sequence[str], folds: int) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -364,10 +364,32 @@ class RerankedLTRRetriever(LTRRetriever):
 
         cs, p, order, top, ce = self._score(query)
         if ce is None:
-            return super().retrieve(query, level, k)
+            if level == "function":
+                ranked = [cs.ids[i] for i in order[:k]]
+                backfill, ids = cs.fallback, cs.index.ids
+            else:
+                assert cs.index.files is not None
+                pf = self.models["file"].predict(cs.Xf)
+                ranked = [
+                    cs.index.files[cs.file_rows[i]] for i in np.argsort(-pf, kind="stable")[:k]
+                ]
+                backfill, ids = cs.file_fallback, cs.index.files
+            if len(ranked) < k:
+                seen = set(ranked)
+                ranked += [
+                    ids[i] for i in top_k(backfill, 2 * k + len(ranked)) if ids[i] not in seen
+                ]
+            return ranked[:k]
         if level == "function":
             new = np.argsort(-rerank(p[top], ce, self.function_weight), kind="stable")
             ranked = [cs.ids[i] for i in top[new]] + [cs.ids[i] for i in order[self.depth :]]
+            if len(ranked) < k:
+                seen = set(ranked)
+                ranked += [
+                    cs.index.ids[i]
+                    for i in top_k(cs.fallback, 2 * k + len(ranked))
+                    if cs.index.ids[i] not in seen
+                ]
             return ranked[:k]
         assert cs.index.files is not None and cs.index.file_of_doc is not None
         pf = self.models["file"].predict(cs.Xf)

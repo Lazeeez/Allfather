@@ -41,24 +41,49 @@ export async function* untar(
   onCommit?: (commit: string) => boolean | Promise<boolean>,
 ): AsyncGenerator<TarFile> {
   const reader = stream.pipeThrough(new DecompressionStream("gzip")).getReader();
-  let buf = new Uint8Array(0);
+  const queue: Uint8Array[] = [];
+  let headOffset = 0;
+  let available = 0;
   let done = false;
   const need = async (n: number): Promise<boolean> => {
-    while (buf.length < n && !done) {
+    while (available < n && !done) {
       const r = await reader.read();
       if (r.done) done = true;
-      else {
-        const next = new Uint8Array(buf.length + r.value.length);
-        next.set(buf);
-        next.set(r.value, buf.length);
-        buf = next;
+      else if (r.value.length) {
+        queue.push(r.value);
+        available += r.value.length;
       }
     }
-    return buf.length >= n;
+    return available >= n;
   };
-  const take = (n: number) => {
-    const out = buf.subarray(0, n);
-    buf = buf.subarray(n);
+  const take = (n: number): Uint8Array => {
+    if (n === 0) return new Uint8Array(0);
+    const first = queue[0];
+    if (first.length - headOffset >= n) {
+      const out = first.subarray(headOffset, headOffset + n);
+      headOffset += n;
+      available -= n;
+      if (headOffset === first.length) {
+        queue.shift();
+        headOffset = 0;
+      }
+      return out;
+    }
+    const out = new Uint8Array(n);
+    let written = 0;
+    while (written < n) {
+      const cur = queue[0];
+      const avail = cur.length - headOffset;
+      const copy = Math.min(n - written, avail);
+      out.set(cur.subarray(headOffset, headOffset + copy), written);
+      written += copy;
+      headOffset += copy;
+      available -= copy;
+      if (headOffset === cur.length) {
+        queue.shift();
+        headOffset = 0;
+      }
+    }
     return out;
   };
   let longName: string | null = null;

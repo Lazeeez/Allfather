@@ -4,7 +4,7 @@ import { SERVER } from "../engine/server.ts";
 import { overallProgress } from "../lib/progress.ts";
 import { duration } from "../lib/format.ts";
 import { load as stored } from "../lib/storage.ts";
-import type { Backend, FromWorker, RankStage, RepoInfo, ToWorker, WireFile, WireHit } from "../worker/protocol.ts";
+import type { Backend, FromWorker, LocalFileEntry, RankStage, RepoInfo, ToWorker, WireFile, WireHit } from "../worker/protocol.ts";
 
 export interface LoadStatus {
   text: string;
@@ -23,6 +23,8 @@ export interface Results {
   computed?: number;
   stored?: number;
   confidence?: number;
+  confidenceUncalibrated?: boolean;
+  filters?: string[];
 }
 
 /** Everything the page needs from the background search worker, as reactive state. */
@@ -34,14 +36,14 @@ export function useSearchWorker() {
   /** The furthest overall progress of the current load: never shown going backwards. */
   const furthest = useRef(0);
   /** A repository asked for while another was loading: it starts once that load is cancelled. */
-  const pending = useRef<{ input: string; includeTests: boolean } | null>(null);
-  const start = useRef<(input: string, includeTests: boolean) => void>(() => {});
+  const pending = useRef<{ input: string; includeTests: boolean; token?: string } | null>(null);
+  const start = useRef<(input: string, includeTests: boolean, token?: string) => void>(() => {});
   /** Starts the queued request, if any; true when it did. */
   const startPending = () => {
     const next = pending.current;
     if (!next) return false;
     pending.current = null;
-    start.current(next.input, next.includeTests);
+    start.current(next.input, next.includeTests, next.token);
     return true;
   };
   const [loading, setLoading] = useState(false);
@@ -57,8 +59,9 @@ export function useSearchWorker() {
   const [semanticIndex, setSemanticIndex] = useState<{ state: "building" | "ready" | "failed"; units: number; ms: number } | null>(null);
   /** Which optional stages the ranker ships (it is trained and exported by scripts/browser_ltr.py). */
   const [stages, setStages] = useState<{ rerank: boolean; file: boolean } | null>(null);
-  /** Files and their unit counts, fetched on demand for the repository map. */
+  /** Files, unit counts, and cross-file call edges fetched on demand for the repository map. */
   const [map, setMap] = useState<[string, number][] | null>(null);
+  const [mapEdges, setMapEdges] = useState<[string, string, number][] | undefined>(undefined);
 
   const setLoadingBoth = (v: boolean) => {
     loadingRef.current = v;
@@ -124,6 +127,7 @@ export function useSearchWorker() {
         return;
       case "map":
         setMap(msg.files);
+        setMapEdges(msg.edges);
         return;
       case "semantic-error":
         if (msg.id === seq.current) {
@@ -166,10 +170,10 @@ export function useSearchWorker() {
 
   useEffect(() => () => worker.current?.terminate(), []);
 
-  const load = useCallback((input: string, includeTests: boolean) => {
+  const load = useCallback((input: string, includeTests: boolean, token?: string) => {
     if (loadingRef.current) {
       // A newer request wins: cancel the load in progress, then start this one.
-      pending.current = { input, includeTests };
+      pending.current = { input, includeTests, token };
       send({ type: "cancel" });
       return;
     }
@@ -180,8 +184,23 @@ export function useSearchWorker() {
     setSemantic("");
     setSemanticIndex(null);
     setMap(null);
+    setMapEdges(undefined);
     setStatus({ text: "Starting…", fraction: 0, error: false });
-    send({ type: "load", input, includeTests, gpu: gpu.current });
+    send({ type: "load", input, includeTests, gpu: gpu.current, token: token?.trim() || undefined });
+  }, [send]);
+
+  const loadLocal = useCallback((name: string, files: LocalFileEntry[], includeTests: boolean) => {
+    if (loadingRef.current) send({ type: "cancel" });
+    pending.current = null;
+    furthest.current = 0;
+    setLoadingBoth(true);
+    setResults(null);
+    setSemantic("");
+    setSemanticIndex(null);
+    setMap(null);
+    setMapEdges(undefined);
+    setStatus({ text: `Reading ${files.length.toLocaleString()} local files…`, fraction: 0, error: false });
+    send({ type: "load-local", name, files, includeTests, gpu: gpu.current });
   }, [send]);
 
   start.current = load;
@@ -207,5 +226,5 @@ export function useSearchWorker() {
     send({ type: "search", id, query, semantic: useSemantic, server: useServer, k: RESULTS });
   }, [send]);
 
-  return { loading, status, info, results, semantic, server, serverSince, serverReady, backend, semanticIndex, stages, map, load, cancel, search, requestMap, warm, preferGpu };
+  return { loading, status, info, results, semantic, server, serverSince, serverReady, backend, semanticIndex, stages, map, mapEdges, load, loadLocal, cancel, search, requestMap, warm, preferGpu };
 }

@@ -1,0 +1,57 @@
+{
+  "schema": "diagnostic-component-reproductions-v1",
+  "scope": "Private exploratory validation controls. Never policy candidates, held-out evaluation or training labels.",
+  "cases": {
+    "NousResearch/hermes-agent#80465": {
+      "base_commit": "b7329647a9d7caea531032bd8a9026abbd807594",
+      "script": "data/research/probes/hermes_delegation_controls.py",
+      "script_sha256": "caf18ca0f73f7c07ab23469e8fd9be86e42ca7f772a183eb83dc0bd36ede87ff",
+      "source_paths": [
+        "tools/delegate_tool.py"
+      ],
+      "verifier": "hermes-delegation-wiring-v1",
+      "scope": "Actual extracted child builder with explicit dependency doubles and intercepted agent constructor. Crossed parent fallback, provider/model override and candidate-repair controls. Only constructor wiring; no provider call, runtime fallback activation or observed model substitution."
+    },
+    "immich-app/immich#31075": {
+      "base_commit": "762f93798dd012609aa5855e3dbbfc8e49089614",
+      "script": "data/research/probes/immich_encoding_controls.py",
+      "script_sha256": "ab3980f43d2de3027109954c94316f67c8531cfaa016b777f0db9801bf4092d8",
+      "source_paths": [
+        "machine-learning/immich_ml/models/clip/textual.py"
+      ],
+      "verifier": "immich-encoding-component-v1",
+      "scope": "Six extracted config-loading/path methods, three authored JSON fixtures, two locales, original and locally authored UTF-8 repair. No full service, original user fixture, upstream fix or model inference."
+    },
+    "immich-app/immich#31143": {
+      "base_commit": "fa8a191aaa7703f1f1c8d286f7fd6ec3480aebdf",
+      "script": "data/research/probes/immich_rknn_controls.py",
+      "script_sha256": "366cf04e251ca999abea1591b63913eee72370c82a5167d16c2f8bdeaeccd2b8",
+      "source_paths": [
+        "machine-learning/immich_ml/sessions/rknn/rknnpool.py",
+        "machine-learning/immich_ml/sessions/rknn/__init__.py"
+      ],
+      "verifier": "immich-rknn-pairing-component-v1",
+      "scope": "Extracted pool put/get and caller run, deterministic thread schedules, synthetic tagged backend and identity array conversion. Locally authored request-owned-future repair; no NPU, tensors, core-counter-race validation or full service."
+    },
+    "infiniflow/ragflow#18649": {
+      "base_commit": "4afa19e7e478ac534d976778082eae22def83a1d",
+      "script": "data/research/probes/ragflow_manual_controls.py",
+      "script_sha256": "f25af6797a2aa16e956df961d7055118807fd60589740525fd7e860bf2204cf4",
+      "source_paths": [
+        "rag/app/manual.py"
+      ],
+      "verifier": "ragflow-manual-dispatch-v1",
+      "scope": "Actual extracted chunk and Docx call with intercepted Document/PDF boundaries. Header-only byte fixtures, filename-case and unsupported-suffix controls, locally authored DOCX-only dispatch. No valid document parsing, python-docx exception, OCR or full application."
+    },
+    "NousResearch/hermes-agent#83636": {
+      "base_commit": "9da6d455c9e1f2bf74bb9f47766ee9fc52e17bfb",
+      "script": "data/research/probes/hermes_title_controls.py",
+      "script_sha256": "0527aea0fc41bc2fae738e32046bb41af6effadf258a2c5383bc1d83b9b2ed12",
+      "source_paths": [
+        "agent/auxiliary_client.py"
+      ],
+      "verifier": "hermes-title-routing-v1",
+      "scope": "Actual extracted auto-route and fast-task membership with local provider lookup/resolution/fallback doubles. Main-model title candidate, neighboring compression and declared fallback controls. No catalog, provider defaults, UI, inference, title quality or latency measurements."
+    }
+  }
+}

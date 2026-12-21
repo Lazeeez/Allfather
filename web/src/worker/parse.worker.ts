@@ -6,6 +6,7 @@ import { unitCounts } from "../engine/bm25.ts";
 import { chunkFile } from "../engine/chunk.ts";
 import { languageOf } from "../engine/languages-rules.ts";
 import { embedText, parseStaticModel, type StaticModel } from "../engine/static.ts";
+import { chunkUniversal } from "../engine/universal.ts";
 import type { Unit } from "../engine/types.ts";
 import { parserFor } from "./grammars.ts";
 import type { PoolReply, PoolRequest } from "./pool.ts";
@@ -18,10 +19,14 @@ self.onmessage = async ({ data }: MessageEvent<PoolRequest>) => {
   const transfer: Transferable[] = [];
   try {
     if (data.type === "parse") {
-      const lang = languageOf(data.path) ?? "python";
-      const p = await parserFor(lang);
+      const lang = languageOf(data.path);
       const units: Unit[] = [];
-      for (const c of chunkFile(p, data.text, lang)) if (c.text.trim()) units.push({ ...c, path: data.path, id: `${data.path}::${c.qualname}` });
+      if (lang !== null) {
+        const p = await parserFor(lang);
+        for (const c of chunkFile(p, data.text, lang)) if (c.text.trim()) units.push({ ...c, path: data.path, id: `${data.path}::${c.qualname}` });
+      } else {
+        for (const c of chunkUniversal(data.text, data.path)) if (c.text.trim()) units.push({ ...c, path: data.path, id: `${data.path}::${c.qualname}` });
+      }
       reply = { id: data.id, units, counts: units.map(unitCounts) };
     } else if (data.type === "count") {
       reply = { id: data.id, units: [], counts: data.units.map(unitCounts) };

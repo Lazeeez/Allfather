@@ -104,10 +104,10 @@ function Preview() {
 }
 
 const FEATURES: [IconName, string, string][] = [
-  ["repo", "Any public repository, six languages", "Python, JavaScript, TypeScript, Go, Java and Rust. The whole repository arrives as one archive, streamed and unpacked in the browser, and Tree-sitter (WebAssembly) splits it into functions on up to four worker threads. Without the relay, files come straight from GitHub, 16 at a time."],
-  ["report", "Reads bug reports like a developer", "Stack-trace frames (Python, JavaScript, Go, Java and Rust formats), backticked identifiers, module and file paths and error strings are extracted as separate signals, scored with BM25 over the issue, its title and its quoted code, then weighed by a LambdaMART ranker."],
+  ["repo", "Any repository, any language", "Tree-sitter (WebAssembly) for Python, JavaScript, TypeScript, Go, Java and Rust plus a zero-dependency structural parser for 45+ more languages (C/C++, C#, Kotlin, Swift, Ruby, PHP, Solidity, and more). Open public repos, private GitHub repos with your own token, or local folders directly from disk."],
+  ["report", "Reads bug reports like a developer", "Stack-trace frames (Python, JS/TS, Go, Java, Rust, C/C++ GDB, C#, Ruby and PHP), backticked identifiers, module and file paths and error strings are extracted as separate signals, scored with BM25 over the issue, its title and its quoted code, then weighed by a LambdaMART ranker."],
   ["vector", "Matches meaning, not just words", "In the background a 16.8 MB int8 static code-embedding model (Model2Vec potion-code-16M) embeds every function without a neural network; cosine similarity to the issue feeds a second ranker."],
-  ["lock", "Private by design", `Parsing, indexing, embedding and ranking run in Web Workers. Repositories are cached in IndexedDB by git tree hash, ${import.meta.env.VITE_RERANK_SERVER ? "and your bug report leaves the tab only if you switch on the GPU reranker, which scores it against the top 50 functions" : "and your bug report never leaves the tab"}; I record only search counts and your 👍/👎 votes.`],
+  ["lock", "Private by design", `Parsing, indexing, embedding and ranking run in Web Workers. Local folders and private-token repositories never touch Allfather servers, ${import.meta.env.VITE_RERANK_SERVER ? "and for public repos your bug report leaves the tab only if you switch on the GPU reranker, which scores it against the top 50 functions" : "and your bug report never leaves the tab"}; I record only public search counts and your 👍/👎 votes.`],
 ];
 
 const STEPS: [string, string, string][] = [
@@ -155,7 +155,7 @@ export function Home({ summary, lite }: { summary: Summary | null; lite: Lite | 
       <section class="hero">
         <RuneRing spin={spin} near={near} busy={typing} />
         <div class="container hero-text">
-          <p class="badge">Free · Runs in your browser · Six languages</p>
+          <p class="badge">Free · Runs in your browser · Universal language support</p>
           <h1>Find the code behind any bug report.</h1>
           <p class="lede">
             Paste an issue, a stack trace or a one-line description. Allfather parses the repository into functions and ranks every one with BM25,

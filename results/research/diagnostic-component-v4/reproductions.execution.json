@@ -1,0 +1,134 @@
+{
+  "ids": [
+    "infiniflow/ragflow#18649",
+    "immich-app/immich#31143",
+    "infiniflow/ragflow#18132",
+    "NousResearch/hermes-agent#83636",
+    "NousResearch/hermes-agent#80465",
+    "immich-app/immich#31075"
+  ],
+  "inputs": [
+    {
+      "base_commit": "b7329647a9d7caea531032bd8a9026abbd807594",
+      "id": "NousResearch/hermes-agent#80465",
+      "repo": "NousResearch/hermes-agent",
+      "text_sha256": "d37286c02948a0fba5f0018b2e37041152a6485fbbc802754fc48047b80fee58"
+    },
+    {
+      "base_commit": "9da6d455c9e1f2bf74bb9f47766ee9fc52e17bfb",
+      "id": "NousResearch/hermes-agent#83636",
+      "repo": "NousResearch/hermes-agent",
+      "text_sha256": "dcdc96d3fb4dc7060b289632ee0889c3df5294854760745e0b70e8b946aa9c52"
+    },
+    {
+      "base_commit": "762f93798dd012609aa5855e3dbbfc8e49089614",
+      "id": "immich-app/immich#31075",
+      "repo": "immich-app/immich",
+      "text_sha256": "cc9d9a9e47ca28e204ed1103b3478a5a0cf56c7e5ba672deb8ae5fdcf2280de0"
+    },
+    {
+      "base_commit": "fa8a191aaa7703f1f1c8d286f7fd6ec3480aebdf",
+      "id": "immich-app/immich#31143",
+      "repo": "immich-app/immich",
+      "text_sha256": "c64c1c885acac287cd77df7687c032138f206d037af3905ba8c3453e12c369ae"
+    },
+    {
+      "base_commit": "75363af54b54feda3b28395d3d53e3cf3946c2db",
+      "id": "infiniflow/ragflow#18132",
+      "repo": "infiniflow/ragflow",
+      "text_sha256": "572319d8b0a062b2521dfddc15e460c96ebed101aff72b123f53398db132104e"
+    },
+    {
+      "base_commit": "4afa19e7e478ac534d976778082eae22def83a1d",
+      "id": "infiniflow/ragflow#18649",
+      "repo": "infiniflow/ragflow",
+      "text_sha256": "ce8754e9b9afd21bfe3046fb1f3d77ed15ec20068267b25918db8232919d08a7"
+    }
+  ],
+  "limit": 0,
+  "order_rule": "SHA256 of compact JSON [seed, id]; no outcome or label enters ordering",
+  "projects": {
+    "immich-app/immich": 2,
+    "infiniflow/ragflow": 2,
+    "nousresearch/hermes-agent": 2
+  },
+  "recipe": {
+    "cache": "C:\\Users\\Lajat\\code-search-engine\\code-search-engine\\code-search-engine\\.cache\\repos",
+    "docker": {
+      "endpoint": "npipe:////./pipe/dockerDesktopLinuxEngine",
+      "engine_version": "29.8.2",
+      "image_id": "sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1"
+    },
+    "platform": "Windows-10-10.0.26300-SP0",
+    "private_registry_sha256": "5e32112fdffd98fbb4db689d143739137de7c266ff3c8646f9c8a6bed16ec428",
+    "public_manifest_sha256": "033e7a2a6775646a60093691585ced64efc6b3a164f564323cfa22a3783bbe73",
+    "python": "3.11.16 (main, Sep 24 2026, 17:55:08) [MSC v.1944 64 bit (AMD64)]",
+    "schema": "diagnostic-component-collection-v1",
+    "scope": "Exploratory component reproduction with authored fixtures/repairs; not full-application reproduction or training labels.",
+    "sources": {
+      "scripts/diagnostic_repositories.py": "7bde5456d98554edea444ae81d7b6bca0047249f0d8bb6b5a35efae1bcb37220",
+      "scripts/diagnostic_reproduce.py": "487030c9d1bbb58bf02908f35378452418bcd62621d1529d103fd41d707670af",
+      "src/allfather/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/allfather/cli.py": "f0e819af66424daba0364c6a45f2afdc7d633a50a74113cbb99ec96be8f23985",
+      "src/allfather/diagnosis/__init__.py": "121a7bda819b884aa27e51a14f29ebf25aae9a009d8cb18cd1818b0305cc9ddc",
+      "src/allfather/diagnosis/delegation.py": "4b4d9fac5096c25fe8405fe79db7986106333986b3e2679ea70a323d748d4687",
+      "src/allfather/diagnosis/dispatch.py": "95ceccf8ee91f94a2724cc4f1c591962298905d7f566c5d8b35444c072735264",
+      "src/allfather/diagnosis/docker_runner.py": "4a8f143b3cc5bbb305469bd1b821d18e8369093c8bbec4e12094b180e3d72116",
+      "src/allfather/diagnosis/episode.py": "d02f8af720f3034a38eb354b388dae72c714c534732becf28f6a0c5a1bda8656",
+      "src/allfather/diagnosis/evaluation.py": "a29f2c2bc4631f5f50f8f17a576b3ce88e02da9ba80599eaef669589f2ac6133",
+      "src/allfather/diagnosis/execution.py": "01a76737920a16ac94503bf940d862e97cf72c1b055dfe5b910b3a8afee068e9",
+      "src/allfather/diagnosis/fixture.py": "6ff7e347d7b5e1bced16489b6d5743870374b60130bb8ede97507c6a2cca48c4",
+      "src/allfather/diagnosis/learning.py": "0b618a2ef885cd93af16fd3896db0f88704633403a3f9dc6b82a0ef2a77bd326",
+      "src/allfather/diagnosis/pairing.py": "34ba94fe1660332b73ee1e94ad6931aef10f47661713ad80be8ae9a40591704c",
+      "src/allfather/diagnosis/policy.py": "f0cb7cc6e5803d78bafe49bcc9cb754364161b90bcfc26e6c7e08d416bfaccfb",
+      "src/allfather/diagnosis/reproduction.py": "73f820b73f410c30ca5d60aeaf2bfadd770b0bfa6faa545062e00018a3e51413",
+      "src/allfather/diagnosis/snapshot.py": "5c80f7dc4a061a828da16e2be3fe327a27394634749823390233d971e03192ef",
+      "src/allfather/diagnosis/source_actions.py": "6dcf4f08c02929a99e76da15eea6fe487206dd92bd8203f7314b84a27f68b81e",
+      "src/allfather/eval/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/allfather/eval/costs.py": "213b4a471c91ed6aee1f0e4e1197bf08d971155c841e57dc56ce0382ff944af6",
+      "src/allfather/eval/dataset.py": "cab64dc105425fe39c990baa3b1cffebd914e68bf239c9f00ce6d70dd3274e0e",
+      "src/allfather/eval/execution.py": "8727ffe8f29581fb177022e21ff57d003fca4dba641f7e219da385746a162e12",
+      "src/allfather/eval/goldpatch.py": "adda56d7bb10ec7e4df3613839c9a4016d313a555960b3d9e30da9ad5f6210f4",
+      "src/allfather/eval/ground_truth.py": "002248eca520569db7bece9a81df87764e7271bcef1a97424682649a818d3a13",
+      "src/allfather/eval/holdout.py": "0c66151567c5d02df32c106ad8a9949d8db38c9c1f8589337a863509cc15e3d2",
+      "src/allfather/eval/metrics.py": "8e8a7249b12c647198192dc290f3de179ff28e0957859d621ecf59f4dee4847b",
+      "src/allfather/eval/protocols.py": "db8a0dc532ea266f3f15a1bce487c0e33b36bbf9e54b0dd2b29bdfa932db9245",
+      "src/allfather/eval/provenance.py": "a60d4fc7e4d1ccdd714ec083e3e77c7742d370ba5fc77a550849625e5abdb206",
+      "src/allfather/eval/resolution.py": "75e6237ee795ffd155a4db8298faaff90c74f5178af380672172b05640b0e620",
+      "src/allfather/eval/runner.py": "12acf189b1f58946c8ce732b0463576fdfd3808fb16fb870f8502858f3e3298a",
+      "src/allfather/eval/runs.py": "753c46e58c6e58c0f15963517b9a8f17a079ca22a44bbce3d2ca4d327c89ca18",
+      "src/allfather/eval/tune.py": "4bbbbfd9afd56b70c4658d10feddcfd2a29a320cd5a5963cda1fb9e83aa734ed",
+      "src/allfather/index/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/allfather/index/chunker.py": "71b82e862a36d9bacdc332ad85e5cf2ded5dbd0fb3b1354dfa01de2f4b43e0a8",
+      "src/allfather/index/snapshot.py": "f98ce29cb4686fbb22c3270cc7dcbbbab3029ed1796b0ac651f697d6f66adee6",
+      "src/allfather/index/store.py": "04d00d34cb27db1070aa7835f7d1344be1bdc8bbd331fb0e3dbe8f0d19ff0b58",
+      "src/allfather/parsing/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/allfather/parsing/python_symbols.py": "a0ce292424e854876f233665e5c36270177988930c17146fae8c7f20ab722d70",
+      "src/allfather/parsing/symbols.py": "2ea767d4b3c948a0766e152d19ce8387b860cfc358faa4aa06bb1d6dc5e82a2a",
+      "src/allfather/rank/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/allfather/rank/browser.py": "3cfffd448d4848b0e68f412f6f051ee71f8d00f011b9388910d6351b562693fe",
+      "src/allfather/rank/ce_train.py": "6175804b30588d3c1106c31fcf99948cc296f90c37d0d393a36e5ebf221effbe",
+      "src/allfather/rank/ce_tune.py": "2d421f49b4eb9250293617c5cf157229168e5017e604cc5d672b9ec860592e9b",
+      "src/allfather/rank/confidence.py": "3bc09090dc1da15d6acb93c269f2d5faab163bbb09dfdb5ae7fbd65933d4674d",
+      "src/allfather/rank/cross_encoder.py": "14fed8c36a58e862b4d9bfce18e8eb61b535d0dafcdf7cbeae9432aabd565f8d",
+      "src/allfather/rank/features.py": "25f2033d7e32289540b997d272346357c6dc2589141314bc0959ceafd9a67b6f",
+      "src/allfather/rank/history.py": "6fe173a4b3b7c3d69771f727f76c5538ee18fb7b08a31573ad19312acd591e85",
+      "src/allfather/rank/ltr.py": "cf23090a00ef1d447dc3781e066160cd18747c3093aaaf5e1540f70d461b098a",
+      "src/allfather/rank/mentions.py": "b261eb334bacc9194b06b76bef9d74c337e3638fb77888ded451f2526e65babf",
+      "src/allfather/rank/past_issues.py": "15c297531647e9ca2ae8abc2ac0ee26d84ca96e0df6afc5fadf03a1fbb2cd998",
+      "src/allfather/repos.py": "8584af5d5b6832be36416f3f7b3a0e203e39c8374500573f8dc56ee12fb57617",
+      "src/allfather/search/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "src/allfather/search/bm25.py": "318baf25df751738a48f2cc08df5f8b60db7c764efd249d65b2debf8bfe27174",
+      "src/allfather/search/dense.py": "41063cce8941d5e8cf4e7e5faf7b1c4b37c02c3c2bd961616e2e1263b14a165f",
+      "src/allfather/search/dense_train.py": "d11978d436894c59c45acad21ad3d64080508285f5feb64f44347934b7047853",
+      "src/allfather/search/graph.py": "c664e4bdff750fe894641ff46582b0ae1abc4186427c8bf99fd2b5923f5ea582",
+      "src/allfather/search/path_aware.py": "52168ee2fd19bb4716608498275edde61c1f8042e49774d68574e927d9c03996",
+      "src/allfather/search/retriever.py": "1203f289808a2612bc8f061b522fc55319e5df8ed0ec7d65253b83b6a71860b2",
+      "src/allfather/search/static.py": "fbf2c18271b02501f95d7be579ebcdf76201d7d4b0ab0326aa3ac2403fb8f32c",
+      "src/allfather/search/tokenize.py": "f59f99b839ba8968ed66c7f97ede4b84474fccb233c8e34ce088271f0dc96e5d"
+    }
+  },
+  "schema": "research-execution-v1",
+  "scope": "Execution reproducibility only; not proof of unseen data or model isolation.",
+  "seed": 37
+}

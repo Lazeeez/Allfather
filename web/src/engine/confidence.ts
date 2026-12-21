@@ -33,7 +33,7 @@ export function confidenceFeatures(candidates: readonly Scored[], featureNames: 
     top[0] - (top.length > 1 ? top[1] : top[0]),
     top[0] - top[top.length - 1],
     p[0],
-    -p.reduce((a, v) => a + v * Math.log(v), 0),
+    -p.reduce((a, v) => (v > 0 ? a + v * Math.log(v) : a), 0),
     Math.log1p(candidates.length),
     present("frame_name", "frame_both"),
     present("qual_mentioned", "name_in_code"),

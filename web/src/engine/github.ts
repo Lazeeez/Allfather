@@ -45,7 +45,17 @@ export function parseRepo(input: string): RepoRef {
 const GITHUB_PROXY = ((import.meta.env.VITE_GITHUB_PROXY as string | undefined) ?? "").replace(/\/+$/, "");
 let proxyConfigured = GITHUB_PROXY !== "";
 
-export async function githubApi(path: string): Promise<Response> {
+export async function githubApi(path: string, token?: string): Promise<Response> {
+  const pat = token?.trim();
+  if (pat) {
+    // Private-repo token: talk directly to api.github.com and never pass the token to any proxy.
+    return fetch(`https://api.github.com${path}`, {
+      headers: {
+        Authorization: `Bearer ${pat}`,
+        Accept: "application/vnd.github+json",
+      },
+    });
+  }
   if (proxyConfigured) {
     const r = await fetch(`${GITHUB_PROXY}${path}`).catch(() => null);
     if (r?.status === 501) proxyConfigured = false;

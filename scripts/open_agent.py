@@ -94,7 +94,112 @@ TOOLS = [
         },
     },
 ]
-READ_TOOLS = {"list_files", "grep", "read_file"}
+READ_TOOLS = {
+    "list_files",
+    "grep",
+    "read_file",
+    "locate_bug",
+    "inspect_symbol",
+    "call_neighbors",
+    "run_probe",
+}
+LOCALIZER_MODES = ("none", "raw_tool", "calibrated_tool", "calibrated_probe_tool")
+
+LOCALIZER_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "locate_bug",
+            "description": (
+                "Rank candidate functions and files in the repository for a bug description "
+                "using Allfather's offline learned ranker."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "top_k": {"type": "integer"},
+                    "scope": {"type": "string"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_symbol",
+            "description": "Read the exact source lines, callers, and callees of a 'path::qualname' symbol.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol_id": {"type": "string"},
+                    "context_lines": {"type": "integer"},
+                },
+                "required": ["symbol_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "call_neighbors",
+            "description": "List resolved callers and callees of a 'path::qualname' symbol.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "symbol_id": {"type": "string"},
+                    "depth": {"type": "integer"},
+                },
+                "required": ["symbol_id"],
+            },
+        },
+    },
+]
+
+PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "run_probe",
+        "description": (
+            "Run a read-only typed diagnostic probe (regex_probe, ast_symbol, call_site, "
+            "branch_guard, text_pattern) on a repository file."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "kind": {
+                    "type": "string",
+                    "enum": [
+                        "regex_probe",
+                        "ast_symbol",
+                        "call_site",
+                        "branch_guard",
+                        "text_pattern",
+                    ],
+                },
+                "path": {"type": "string"},
+                "description": {"type": "string"},
+                "params": {"type": "object"},
+            },
+            "required": ["id", "kind", "path", "description", "params"],
+        },
+    },
+}
+
+
+def tools_for_mode(localizer_mode: str) -> list[dict]:
+    if localizer_mode not in LOCALIZER_MODES:
+        raise ValueError(f"unknown localizer_mode: {localizer_mode}")
+    if localizer_mode == "none":
+        return TOOLS
+    extra = list(LOCALIZER_TOOLS)
+    if localizer_mode == "calibrated_probe_tool":
+        extra.append(PROBE_TOOL)
+    return [*TOOLS[:-1], *extra, TOOLS[-1]]
+
+
 FINAL = "You have used every turn. Give your final answer now, as JSON only, in the shape the first message asked for."
 
 
@@ -178,7 +283,15 @@ def text_of(message: dict) -> str:
     )
 
 
-def call_tool(root: Path, name: str, raw: str) -> str:
+def call_tool(
+    root: Path,
+    name: str,
+    raw: str,
+    *,
+    engine=None,
+    localizer_mode: str = "none",
+    telemetry: dict | None = None,
+) -> str:
     name = ALIASES.get(name, name)
     try:
         args = json.loads(raw or "{}")
@@ -199,6 +312,56 @@ def call_tool(root: Path, name: str, raw: str) -> str:
                 line_number(args.get("start_line")),
                 line_number(args.get("end_line")),
             )
+        if name == "locate_bug" and engine is not None and localizer_mode != "none":
+            q = str(args.get("query") or "")
+            k = max(1, min(int(args.get("top_k") or 10), 20))
+            scope = args.get("scope") or None
+            res = engine.locate(q, top_k_results=k, scope=scope)
+            if telemetry is not None:
+                telemetry["localizer_calls"] = telemetry.get("localizer_calls", 0) + 1
+                telemetry["localizer_ms"] = round(
+                    telemetry.get("localizer_ms", 0.0) + res.index_ms + res.query_ms, 1
+                )
+                if telemetry.get("initial_band") is None:
+                    telemetry["initial_confidence"] = res.diagnostics.confidence
+                    telemetry["initial_band"] = res.diagnostics.confidence_band
+                    telemetry["initial_top_k"] = [h.id for h in res.hits[:10]]
+            if localizer_mode == "raw_tool":
+                payload = {
+                    "hits": [
+                        {
+                            "id": h.id,
+                            "path": h.path,
+                            "qualname": h.qualname,
+                            "start_line": h.start_line,
+                            "end_line": h.end_line,
+                        }
+                        for h in res.hits
+                    ],
+                    "files": [f.path for f in res.files[:10]],
+                }
+            else:
+                payload = res.to_dict(include_text=False)
+            return json.dumps(payload, indent=2)
+        if name == "inspect_symbol" and engine is not None and localizer_mode != "none":
+            info = engine.inspect_symbol(
+                str(args.get("symbol_id", "")),
+                context_lines=max(0, min(int(args.get("context_lines") or 0), 30)),
+            )
+            return json.dumps(info, indent=2) if info is not None else "symbol not found"
+        if name == "call_neighbors" and engine is not None and localizer_mode != "none":
+            info = engine.call_neighbors(
+                str(args.get("symbol_id", "")),
+                depth=max(1, min(int(args.get("depth") or 1), 3)),
+            )
+            return json.dumps(info, indent=2) if info is not None else "symbol not found"
+        if name == "run_probe" and localizer_mode == "calibrated_probe_tool":
+            from allfather.diagnosis.probes import execute_probe_local
+
+            out = execute_probe_local(root, args)
+            if telemetry is not None:
+                telemetry["probe_calls"] = telemetry.get("probe_calls", 0) + 1
+            return json.dumps(out, indent=2)
     except Exception as exc:  # noqa: BLE001
         return f"the tool failed: {type(exc).__name__}: {exc}"
     return f"unknown tool {name}"
@@ -230,14 +393,38 @@ class ContextFull(RuntimeError):
     pass
 
 
-def run(prompt: str, cwd: Path, model: str, agent: bool, parse_answer) -> dict:
+def run(
+    prompt: str,
+    cwd: Path,
+    model: str,
+    agent: bool,
+    parse_answer,
+    *,
+    localizer_mode: str = "none",
+    assets_dir: Path | None = None,
+) -> dict:
+    active_tools = tools_for_mode(localizer_mode) if agent else None
+    engine = None
+    if agent and localizer_mode != "none":
+        from allfather.local import LocalEngine, default_assets_dir
+
+        engine = LocalEngine(cwd, assets_dir=assets_dir or default_assets_dir())
+    telemetry: dict[str, object] = {
+        "localizer_mode": localizer_mode,
+        "localizer_calls": 0,
+        "localizer_ms": 0.0,
+        "probe_calls": 0,
+        "initial_confidence": None,
+        "initial_band": None,
+        "initial_top_k": None,
+    }
     messages = [{"role": "user", "content": prompt}]
     tokens = {"prompt_tokens": 0, "completion_tokens": 0}
     tools_used: list[str] = []
     start = time.perf_counter()
     for turn in range(1, (MAX_TURNS if agent else 1) + 1):
         try:
-            reply = chat(model, messages, TOOLS if agent else None)
+            reply = chat(model, messages, active_tools)
         except ContextFull as exc:
             return {
                 "answer": None,
@@ -248,6 +435,7 @@ def run(prompt: str, cwd: Path, model: str, agent: bool, parse_answer) -> dict:
                 "tools": sorted(set(tools_used)),
                 "error": None,
                 "no_answer": f"context full at turn {turn}: {exc}",
+                **(telemetry if localizer_mode != "none" else {}),
             }
         for k in tokens:
             tokens[k] += (reply.get("usage") or {}).get(k, 0)
@@ -262,6 +450,7 @@ def run(prompt: str, cwd: Path, model: str, agent: bool, parse_answer) -> dict:
                 "turns": turn,
                 "tools": sorted(set(tools_used)),
                 "error": None,
+                **(telemetry if localizer_mode != "none" else {}),
             }
         for c in calls:
             tools_used.append(c["function"]["name"])
@@ -275,6 +464,7 @@ def run(prompt: str, cwd: Path, model: str, agent: bool, parse_answer) -> dict:
                 "turns": turn,
                 "tools": sorted(set(tools_used)),
                 "error": None,
+                **(telemetry if localizer_mode != "none" else {}),
             }
         messages.append(
             {"role": "assistant", "content": message.get("content") or "", "tool_calls": calls}
@@ -285,7 +475,12 @@ def run(prompt: str, cwd: Path, model: str, agent: bool, parse_answer) -> dict:
                     "role": "tool",
                     "tool_call_id": c["id"],
                     "content": call_tool(
-                        cwd, c["function"]["name"], c["function"].get("arguments", "")
+                        cwd,
+                        c["function"]["name"],
+                        c["function"].get("arguments", ""),
+                        engine=engine,
+                        localizer_mode=localizer_mode,
+                        telemetry=telemetry,
                     )[:20000],
                 }
             )
@@ -306,6 +501,7 @@ def run(prompt: str, cwd: Path, model: str, agent: bool, parse_answer) -> dict:
         "tools": sorted(set(tools_used)),
         "error": None,
         **({} if last else {"no_answer": f"no answer after {MAX_TURNS} turns and a final request"}),
+        **(telemetry if localizer_mode != "none" else {}),
     }
 
 

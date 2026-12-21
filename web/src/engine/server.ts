@@ -1,6 +1,7 @@
 export const SERVER = { depth: 50, maxChars: 8000, timeoutMs: 90_000, settleMs: 500 } as const;
 
 import { type Lang, languageOf } from "./languages-rules.ts";
+import { detectAnyLanguage } from "./universal.ts";
 
 export const SERVER_WEIGHTS: Readonly<Record<string, number>> = { python: 1, go: 2, java: 2, javascript: 2, typescript: 2, rust: 2 };
 
@@ -12,6 +13,22 @@ const family = (lang: Lang | null): string | null => (lang === "tsx" ? "typescri
 
 export function forServer(paths: string[]): string | null {
   return serverLanguage(paths.slice(0, SERVER.depth));
+}
+
+/** Universal GPU routing: Qwen3-Reranker-0.6B understands 100+ languages zero-shot (ADR 0034). */
+export function forServerUniversal(paths: string[]): string | null {
+  const exact = forServer(paths);
+  if (exact) return exact;
+  const slice = paths.slice(0, SERVER.depth);
+  if (!slice.length) return null;
+  const counts = new Map<string, number>();
+  for (const p of slice) {
+    const lang = detectAnyLanguage(p, true);
+    if (lang) counts.set(lang, (counts.get(lang) ?? 0) + 1);
+  }
+  if (!counts.size) return null;
+  const top = [...counts].sort((a, b) => b[1] - a[1])[0];
+  return top ? top[0] : "multilang";
 }
 
 export function serverLanguage(paths: readonly string[]): string | null {

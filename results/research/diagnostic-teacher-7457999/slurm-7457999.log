@@ -1,0 +1,27 @@
+---------------------------------------
+Begin Slurm Prolog: Dec-01-2026 10:13:50
+Job ID:    7457999
+User ID:   lmanekar3
+Account:   coc
+Job name:  diagnostic-teacher-v3
+Partition: coc-gpu
+QOS:       coc-ice
+---------------------------------------
+Node-local workspace: /tmp/allfather-diagnostic-7457999-45xvh2ec
+Starting stage; detailed log stays in node-local /tmp
+Starting teacher; detailed log stays in node-local /tmp
+Saved return: /home/hice1/lmanekar3/diagnostic-results/teacher-7457999-return.tar.gz
+SHA256: 70aa7b1db1b983a415e187be2438acc21e9834549687ec1ce6092f9ba33bb2b4
+Job exit code: 1
+---------------------------------------
+Begin Slurm Epilog: Dec-01-2026 10:19:17
+Job ID:        7457999
+User ID:       lmanekar3
+Account:       coc
+Job name:      diagnostic-teacher-v3
+Resources:     cpu=4,gres/gpu:l40s=1,mem=64G,node=1
+Rsrc Used:     cput=00:21:52,vmem=0,walltime=00:05:28,mem=17426164K,energy_used=0
+Partition:     coc-gpu
+QOS:           coc-ice
+Nodes:         atl1-1-03-004-21-0
+---------------------------------------

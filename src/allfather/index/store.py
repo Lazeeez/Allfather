@@ -73,16 +73,23 @@ class AnalysisCache:
 
 def analyzer_fingerprint(tokenizer: Callable) -> str:
     from allfather.index import chunker, snapshot
-    from allfather.parsing import python_symbols
+    from allfather.parsing import python_symbols, symbols, universal
     from allfather.search import tokenize
 
     return code_fingerprint(
         chunker,
         python_symbols,
+        symbols,
+        universal,
         tokenize,
         snapshot.analyze_blob,
         snapshot.BlobAnalysis,
         tokenizer.__qualname__,
         version("tree-sitter"),
         version("tree-sitter-python"),
+        version("tree-sitter-javascript"),
+        version("tree-sitter-typescript"),
+        version("tree-sitter-go"),
+        version("tree-sitter-java"),
+        version("tree-sitter-rust"),
     )

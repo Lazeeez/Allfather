@@ -40,6 +40,7 @@ results/more-data/parts/
 .pytest_cache/
 .ruff_cache/
 dist/
+src/allfather/_assets/
 
 # Reranker adapter weights (~39 MB each): rebuild with `make reranker`; recipes are kept.
 models/**/*.safetensors

@@ -1,0 +1,2438 @@
+"""Incremental local working-tree search and localization engine.
+
+Indexes any local directory (private repositories, uncommitted edits, multi-language projects)
+using Allfather's shipped Tree-sitter parsers, code-aware BM25, int8 static embeddings,
+LambdaMART function/file rankers, calibrated confidence model, and call graph—completely offline
+with no PyTorch or Hugging Face downloads.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fnmatch
+import hashlib
+import json
+import os
+import pickle
+import re
+import shlex
+import sqlite3
+import subprocess
+import threading
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+import numpy as np
+import scipy.sparse as sp
+
+from allfather.git_intel import LocalGitIntel
+from allfather.index.chunker import MODULE, Chunk, chunk_file
+from allfather.parsing import symbols as multi
+from allfather.parsing import universal
+from allfather.rank.browser import (
+    FEATURES,
+    extract,
+    file_features,
+    predict_many,
+)
+from allfather.rank.confidence import MIN_CHARS, confidence_features, predict_confidence
+from allfather.rank.features import issue_fields
+from allfather.rank.mentions import Mentions, module_name
+from allfather.search.bm25 import BM25Index, BM25Params, TermVec, Vocab, tf_matrix, top_k
+from allfather.search.static import LocalStaticModel
+from allfather.search.tokenize import code_counts
+
+_PATH_SPLIT = re.compile(r"[/._-]+")
+_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        ".venv",
+        "venv",
+        "virtualenv",
+        ".tox",
+        ".nox",
+        "__pycache__",
+        "__pypackages__",
+        ".eggs",
+        ".cache",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        "dist",
+        "build",
+        "out",
+        "target",
+        ".next",
+        ".nuxt",
+        ".svelte-kit",
+        "coverage",
+        "bower_components",
+        "vendor",
+        "site-packages",
+    }
+)
+_MAX_FILE_BYTES = 1_000_000
+_MAX_CALL_CANDIDATES = 64
+
+EVIDENCE_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Words shared with the issue", ("bm25_rel", "bm25_logrank")),
+    ("Words shared with the title", ("title_bm25_rel", "title_bm25_logrank")),
+    ("Matches the issue's quoted code", ("code_bm25_rel", "code_bm25_logrank")),
+    (
+        "Its file matches the issue",
+        (
+            "file_max_rel",
+            "file_max_logrank",
+            "file_sum_rel",
+            "file_sum_logrank",
+            "rank_in_file",
+            "units_in_file",
+        ),
+    ),
+    (
+        "Named in the issue",
+        (
+            "name_count",
+            "name_in_code",
+            "qual_mentioned",
+            "class_count",
+            "class_in_code",
+            "name_ambiguity",
+        ),
+    ),
+    (
+        "In the traceback",
+        ("frame_name", "frame_file", "frame_both", "last_frame_file", "last_frame_both"),
+    ),
+    ("Module or path mentioned", ("path_mentioned", "module_mentioned", "stem_count")),
+    (
+        "Close in meaning",
+        (
+            "sem",
+            "sem_gap",
+            "sem_logrank",
+            "title_sem_gap",
+            "title_sem_logrank",
+            "file_sem_gap",
+            "file_sem_logrank",
+        ),
+    ),
+    (
+        "Shape of the code",
+        ("is_method", "is_class", "log_len", "is_private", "is_dunder", "is_init", "path_depth"),
+    ),
+)
+
+
+def default_assets_dir() -> Path:
+    env = os.environ.get("ALLFATHER_ASSETS_DIR")
+    if env:
+        return Path(env)
+    pkg_assets = Path(__file__).resolve().parent / "_assets"
+    if (pkg_assets / "ranker.json").is_file():
+        return pkg_assets
+    repo_assets = Path(__file__).resolve().parents[2] / "web" / "src" / "assets"
+    if repo_assets.is_dir():
+        return repo_assets
+    user_cache = (
+        Path(os.environ.get("LOCALAPPDATA") or (Path.home() / ".cache")) / "allfather" / "assets"
+    )
+    if (user_cache / "ranker.json").is_file():
+        return user_cache
+    cwd_assets = Path.cwd() / "web" / "src" / "assets"
+    if cwd_assets.is_dir():
+        return cwd_assets
+    return repo_assets
+
+
+def _unit_text(qualname: str, text: str) -> str:
+    return f"{qualname}\n{text}"
+
+
+def _content_hash(text: str) -> bytes:
+    return hashlib.blake2b(text.encode("utf-8", "replace"), digest_size=16).digest()
+
+
+@dataclass(frozen=True, slots=True)
+class LocalUnit:
+    id: str
+    path: str
+    qualname: str
+    kind: str
+    start_line: int
+    end_line: int
+    text: str
+    calls: tuple[str, ...]
+    key: bytes
+
+
+@dataclass(slots=True)
+class _ParsedFile:
+    mtime_ns: int
+    size: int
+    content_sha: bytes
+    units: list[LocalUnit]
+    term_counts: list[Counter[str]]
+    path_terms: Counter[str]
+    module_unit: LocalUnit | None = None
+    imports: tuple[str, ...] = ()
+    refs: tuple[tuple[str, int, str], ...] = ()
+
+
+@dataclass(slots=True)
+class _SnapshotView:
+    ids: list[str]
+    index: BM25Index
+    file_of_doc: np.ndarray
+    files: list[str]
+    units: list[LocalUnit]
+    names: Counter[str]
+    graph: sp.csr_matrix
+    graph_csc: sp.csc_matrix
+    embeddings: np.ndarray | None
+    id_to_row: dict[str, int]
+    module_units: list[LocalUnit] = field(default_factory=list)
+    imports_by_file: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    imported_by_file: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    raw_imports_by_file: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    refs_by_file: dict[str, tuple[tuple[str, int, str], ...]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class HitExplanation:
+    id: str
+    path: str
+    qualname: str
+    kind: str
+    start_line: int
+    end_line: int
+    score: float
+    bm25: float
+    semantic: float | None
+    reasons: tuple[str, ...]
+    why: tuple[tuple[str, float], ...]
+    callers: tuple[str, ...]
+    callees: tuple[str, ...]
+    text: str | None = None
+
+    def to_dict(self, include_text: bool = False) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "path": self.path,
+            "qualname": self.qualname,
+            "kind": self.kind,
+            "start_line": self.start_line,
+            "end_line": self.end_line,
+            "score": round(self.score, 4),
+            "bm25": round(self.bm25, 4),
+            "semantic": round(self.semantic, 4) if self.semantic is not None else None,
+            "reasons": list(self.reasons),
+            "why": [[label, round(val, 4)] for label, val in self.why],
+            "callers": list(self.callers),
+            "callees": list(self.callees),
+        }
+        if include_text and self.text is not None:
+            out["text"] = self.text
+        return out
+
+
+@dataclass(frozen=True, slots=True)
+class FileHit:
+    path: str
+    score: float
+    functions: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "score": round(self.score, 4),
+            "functions": list(self.functions),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class Diagnostics:
+    confidence: float | None
+    confidence_band: str
+    top1_top2_margin: float
+    lexical_semantic_agreement: float | None
+    mention_coverage: float | None
+    mentioned_symbols: int
+    resolved_mentions: int
+    file_dispersion: int
+    pool_size: int
+    guidance: str
+    confidence_calibrated: bool = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "confidence": round(self.confidence, 4) if self.confidence is not None else None,
+            "confidence_band": self.confidence_band,
+            "confidence_calibrated": self.confidence_calibrated,
+            "top1_top2_margin": round(self.top1_top2_margin, 4),
+            "lexical_semantic_agreement": (
+                round(self.lexical_semantic_agreement, 4)
+                if self.lexical_semantic_agreement is not None
+                else None
+            ),
+            "mention_coverage": (
+                round(self.mention_coverage, 4) if self.mention_coverage is not None else None
+            ),
+            "mentioned_symbols": self.mentioned_symbols,
+            "resolved_mentions": self.resolved_mentions,
+            "file_dispersion": self.file_dispersion,
+            "pool_size": self.pool_size,
+            "guidance": self.guidance,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LocateResult:
+    root: str
+    stage: str
+    query_chars: int
+    files_indexed: int
+    units_indexed: int
+    index_ms: float
+    query_ms: float
+    hits: tuple[HitExplanation, ...]
+    files: tuple[FileHit, ...]
+    diagnostics: Diagnostics
+    co_changes: tuple[dict[str, Any], ...] = ()
+    related_tests: tuple[dict[str, Any], ...] = ()
+
+    def to_dict(self, include_text: bool = False) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "root": self.root,
+            "stage": self.stage,
+            "query_chars": self.query_chars,
+            "files_indexed": self.files_indexed,
+            "units_indexed": self.units_indexed,
+            "index_ms": round(self.index_ms, 1),
+            "query_ms": round(self.query_ms, 1),
+            "diagnostics": self.diagnostics.to_dict(),
+            "hits": [h.to_dict(include_text=include_text) for h in self.hits],
+            "files": [f.to_dict() for f in self.files],
+        }
+        if self.co_changes:
+            out["co_changes"] = list(self.co_changes)
+        if self.related_tests:
+            out["related_tests"] = list(self.related_tests)
+        return out
+
+
+def _list_repo_files(
+    root: Path,
+    languages: frozenset[str],
+    scope: str | None,
+    *,
+    allow_universal: bool = True,
+) -> list[str]:
+    norm_scope = scope.strip("/").replace("\\", "/") if scope else None
+    prefix = f"{norm_scope}/" if norm_scope else ""
+
+    def _keep(rel: str) -> bool:
+        t1 = multi.language_of(rel)
+        if t1 is not None and t1 in languages:
+            return True
+        return allow_universal and universal.detect_language(rel, allow_tier3=True) is not None
+
+    git_dir = root / ".git"
+    if git_dir.exists():
+        try:
+            proc = subprocess.run(
+                ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                cwd=root,
+                capture_output=True,
+                check=False,
+                timeout=15,
+            )
+            if proc.returncode == 0:
+                paths: list[str] = []
+                for raw in proc.stdout.decode("utf-8", "replace").split("\0"):
+                    if not raw:
+                        continue
+                    rel = raw.replace("\\", "/")
+                    if prefix and not (rel.startswith(prefix) or rel == norm_scope):
+                        continue
+                    if any(part in _SKIP_DIRS for part in rel.split("/")[:-1]):
+                        continue
+                    if _keep(rel):
+                        paths.append(rel)
+                return sorted(dict.fromkeys(paths))
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    found: list[str] = []
+    start = root / norm_scope if norm_scope else root
+    if not start.exists():
+        return []
+    if start.is_file():
+        rel = start.relative_to(root).as_posix()
+        return [rel] if _keep(rel) else []
+    for dirpath, dirnames, filenames in os.walk(start):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith("."))
+        base = Path(dirpath)
+        for name in sorted(filenames):
+            full = base / name
+            rel = full.relative_to(root).as_posix()
+            if _keep(rel):
+                found.append(rel)
+    return sorted(found)
+
+
+def _path_tokens(path: str) -> Counter[str]:
+    stem = (
+        path.removesuffix(".py")
+        if path.endswith(".py") or "." not in path
+        else path.rsplit(".", 1)[0]
+    )
+    return code_counts(" ".join(_PATH_SPLIT.split(stem)))
+
+
+def _parse_local_file(root: Path, rel: str, st: os.stat_result) -> _ParsedFile | None:
+    if st.st_size > _MAX_FILE_BYTES:
+        return None
+    try:
+        raw = (root / rel).read_bytes()
+    except OSError:
+        return None
+    if b"\0" in raw:
+        return None
+    sha = hashlib.blake2b(raw, digest_size=16).digest()
+    t1 = multi.language_of(rel)
+    try:
+        if t1 is not None:
+            tree = multi.parse(raw, t1)
+            chunks: list[Chunk] = chunk_file(raw, rel, tree=tree)
+            imports = tuple(multi.extract_imports(tree, t1))
+            refs = tuple(multi.symbol_references(tree, t1))
+        else:
+            u_lang = universal.detect_language(rel, allow_tier3=True)
+            if u_lang is not None:
+                syms, sites, u_imports, u_refs = universal.analyze_universal(raw, rel, u_lang)
+                chunks = chunk_file(raw, rel, precomputed=(syms, sites))
+                imports = tuple(u_imports)
+                refs = tuple(u_refs)
+            else:
+                chunks = chunk_file(raw, rel)
+                imports = ()
+                refs = ()
+    except Exception:
+        return None
+    units: list[LocalUnit] = []
+    term_counts: list[Counter[str]] = []
+    module_unit: LocalUnit | None = None
+    for c in chunks:
+        if not c.text.strip():
+            continue
+        if c.kind == MODULE:
+            ut = _unit_text("<module>", c.text)
+            module_unit = LocalUnit(
+                id=f"{rel}::<module>",
+                path=rel,
+                qualname="<module>",
+                kind=MODULE,
+                start_line=c.start_line,
+                end_line=c.end_line,
+                text=c.text,
+                calls=c.calls,
+                key=_content_hash(ut),
+            )
+            continue
+        ut = _unit_text(c.qualname, c.text)
+        units.append(
+            LocalUnit(
+                id=f"{rel}::{c.qualname}",
+                path=rel,
+                qualname=c.qualname,
+                kind=c.kind,
+                start_line=c.start_line,
+                end_line=c.end_line,
+                text=c.text,
+                calls=c.calls,
+                key=_content_hash(ut),
+            )
+        )
+        term_counts.append(code_counts(ut))
+    return _ParsedFile(
+        mtime_ns=st.st_mtime_ns,
+        size=st.st_size,
+        content_sha=sha,
+        units=units,
+        term_counts=term_counts,
+        path_terms=_path_tokens(rel),
+        module_unit=module_unit,
+        imports=imports,
+        refs=refs,
+    )
+
+
+def _resolve_import(
+    src_path: str, spec: str, all_files: set[str], by_module: dict[str, list[str]]
+) -> list[str]:
+    """Resolve a raw language import/include specifier to one or more repository file paths."""
+    lang = universal.detect_language(src_path, allow_tier3=True) or multi.PYTHON
+    src_dir = PurePosixPath(src_path).parent
+
+    if spec in all_files:
+        return [spec]
+    if "/" in spec:
+        suffix = "/" + spec.lstrip("./")
+        exact_suffix = [f for f in all_files if f == spec.lstrip("./") or f.endswith(suffix)]
+        if exact_suffix:
+            return sorted(exact_suffix)[:4]
+
+    if spec.startswith(".") and lang in (
+        multi.JAVASCRIPT,
+        multi.TYPESCRIPT,
+        multi.TSX,
+        "ruby",
+        "php",
+        "dart",
+        "c",
+        "cpp",
+        "shell",
+    ):
+        base = os.path.normpath((src_dir / spec).as_posix()).replace("\\", "/")
+        if base in all_files:
+            return [base]
+        for ext in (
+            ".ts",
+            ".tsx",
+            ".js",
+            ".jsx",
+            ".mts",
+            ".mjs",
+            ".cjs",
+            ".cts",
+            ".rb",
+            ".php",
+            ".dart",
+            ".h",
+            ".hpp",
+            ".hh",
+            ".c",
+            ".cpp",
+            ".sh",
+        ):
+            if f"{base}{ext}" in all_files:
+                return [f"{base}{ext}"]
+        for idx in ("/index.ts", "/index.tsx", "/index.js", "/index.jsx"):
+            if f"{base}{idx}" in all_files:
+                return [f"{base}{idx}"]
+        return []
+
+    if lang in ("c", "cpp", "objc"):
+        rel_h = os.path.normpath((src_dir / spec).as_posix()).replace("\\", "/")
+        if rel_h in all_files:
+            return [rel_h]
+        matches = [f for f in all_files if f.endswith("/" + spec) or f == spec]
+        if matches:
+            return sorted(matches)[:4]
+
+    if lang == multi.RUST:
+        cleaned = spec.replace("crate::", "").replace("super::", "").replace("self::", "")
+        parts = [p for p in cleaned.split("::") if p and p != "*"]
+        if len(parts) == 1:
+            sib = (src_dir / f"{parts[0]}.rs").as_posix().lstrip("./")
+            if sib in all_files:
+                return [sib]
+            sib_mod = (src_dir / parts[0] / "mod.rs").as_posix().lstrip("./")
+            if sib_mod in all_files:
+                return [sib_mod]
+        for cut in range(len(parts), 0, -1):
+            key = ".".join(parts[:cut])
+            if key in by_module:
+                return by_module[key][:4]
+        return []
+
+    if lang == multi.GO:
+        tail = spec.strip("/")
+        hits = [
+            f
+            for f in all_files
+            if f.endswith(".go") and (f"/{tail}/" in f"/{f}" or f.startswith(f"{tail}/"))
+        ]
+        return sorted(hits)[:6]
+
+    norm_mod = spec.lstrip(".").replace("/", ".")
+    if norm_mod in by_module:
+        return by_module[norm_mod][:4]
+    parts = norm_mod.split(".")
+    for cut in range(len(parts) - 1, 0, -1):
+        prefix = ".".join(parts[:cut])
+        if prefix in by_module:
+            return by_module[prefix][:4]
+    return []
+
+
+def _build_import_graph(
+    files: list[str], raw_imports: dict[str, tuple[str, ...]]
+) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    all_files = set(files)
+    by_module: dict[str, list[str]] = defaultdict(list)
+    for f in files:
+        mod = module_name(f, multilang=True)
+        raw_mod = (
+            f.rsplit(".", 1)[0].removesuffix("/__init__").removesuffix("/index").replace("/", ".")
+        )
+        for key in dict.fromkeys((mod, raw_mod)):
+            if not key:
+                continue
+            by_module[key].append(f)
+            parts = key.split(".")
+            if len(parts) >= 2:
+                by_module[".".join(parts[-2:])].append(f)
+    imports_by: dict[str, tuple[str, ...]] = {}
+    imported_by_sets: dict[str, set[str]] = defaultdict(set)
+    for f in files:
+        resolved: list[str] = []
+        seen: set[str] = set()
+        for spec in raw_imports.get(f, ()):
+            for target in _resolve_import(f, spec, all_files, by_module):
+                if target != f and target not in seen:
+                    seen.add(target)
+                    resolved.append(target)
+                    imported_by_sets[target].add(f)
+        imports_by[f] = tuple(resolved)
+    imported_by = {f: tuple(sorted(imported_by_sets.get(f, ()))) for f in files}
+    return imports_by, imported_by
+
+
+def _lang_family(path: str) -> str:
+    lang = universal.detect_language(path, allow_tier3=True) or multi.PYTHON
+    if lang in (multi.JAVASCRIPT, multi.TYPESCRIPT, multi.TSX, "vue", "svelte", "astro"):
+        return "jsts"
+    if lang in ("c", "cpp", "objc"):
+        return "cfamily"
+    return lang
+
+
+def _build_call_graph(
+    units: list[LocalUnit], file_of_doc: np.ndarray, max_fanout: int = 5
+) -> sp.csr_matrix:
+    n_docs = len(units)
+    if not n_docs:
+        return sp.csr_matrix((0, 0), dtype=np.float32)
+    lang_ids: dict[str, int] = {}
+    doc_lang = np.array(
+        [lang_ids.setdefault(_lang_family(u.path), len(lang_ids)) for u in units],
+        dtype=np.int32,
+    )
+    name_ids: dict[str, int] = {}
+    def_name = np.array(
+        [name_ids.setdefault(u.qualname.rsplit(".", 1)[-1], len(name_ids)) for u in units],
+        dtype=np.int32,
+    )
+    call_rows_list: list[int] = []
+    call_names_list: list[int] = []
+    for idx, u in enumerate(units):
+        for callee in u.calls:
+            call_rows_list.append(idx)
+            call_names_list.append(name_ids.setdefault(callee, len(name_ids)))
+    if not call_rows_list:
+        return sp.csr_matrix((n_docs, n_docs), dtype=np.float32)
+    caller_of_call = np.array(call_rows_list, dtype=np.int64)
+    call_name = np.array(call_names_list, dtype=np.int32)
+
+    order = np.argsort(def_name, kind="stable")
+    by_name = def_name[order]
+    lo = np.searchsorted(by_name, call_name, "left")
+    n_cand = np.searchsorted(by_name, call_name, "right") - lo
+    n_cand[n_cand > _MAX_CALL_CANDIDATES] = 0
+
+    call_idx = np.repeat(np.arange(len(call_name)), n_cand)
+    if not len(call_idx):
+        return sp.csr_matrix((n_docs, n_docs), dtype=np.float32)
+    first = np.repeat(np.cumsum(n_cand) - n_cand, n_cand)
+    cand = order[lo[call_idx] + np.arange(len(call_idx)) - first]
+    caller = caller_of_call[call_idx]
+
+    same_lang = (cand != caller) & (doc_lang[cand] == doc_lang[caller])
+    same_file = same_lang & (file_of_doc[cand] == file_of_doc[caller])
+    has_local = np.bincount(call_idx, weights=same_file, minlength=len(call_name)) > 0
+    keep = same_lang & (same_file | ~has_local[call_idx])
+    kept = np.bincount(call_idx[keep], minlength=len(call_name))
+    keep &= kept[call_idx] <= max_fanout
+    if not keep.any():
+        return sp.csr_matrix((n_docs, n_docs), dtype=np.float32)
+
+    weight = 1.0 / kept[call_idx[keep]]
+    g = sp.csr_matrix(
+        (weight.astype(np.float32), (caller[keep], cand[keep])), shape=(n_docs, n_docs)
+    )
+    g.sum_duplicates()
+    return g
+
+
+def _explain_candidates(
+    stage: dict[str, Any],
+    X: np.ndarray,
+    scores: np.ndarray,
+    top_indices: list[int],
+) -> list[tuple[tuple[str, float], ...]]:
+    feats: list[str] = stage["features"]
+    col = {name: i for i, name in enumerate(feats)}
+    groups = [(label, [col[f] for f in names if f in col]) for label, names in EVIDENCE_GROUPS]
+    groups = [(label, idxs) for label, idxs in groups if idxs]
+    if not len(X) or not groups or not top_indices:
+        return [() for _ in top_indices]
+    medians = np.median(X, axis=0).astype(np.float32)
+    n_groups = len(groups)
+    batch = np.repeat(X[top_indices], n_groups, axis=0)
+    for g_idx, (_, idxs) in enumerate(groups):
+        batch[g_idx::n_groups, idxs] = medians[idxs]
+    perturbed_scores = predict_many(stage, batch).reshape(len(top_indices), n_groups)
+    out: list[tuple[tuple[str, float], ...]] = []
+    for row_pos, idx in enumerate(top_indices):
+        base = float(scores[idx])
+        contribs: list[tuple[str, float]] = []
+        for g_idx, (label, _) in enumerate(groups):
+            delta = base - float(perturbed_scores[row_pos, g_idx])
+            if abs(delta) > 1e-3:
+                contribs.append((label, delta))
+        contribs.sort(key=lambda item: -abs(item[1]))
+        out.append(tuple(contribs[:5]))
+    return out
+
+
+def _reasons_for_row(x: np.ndarray, features: list[str]) -> tuple[str, ...]:
+    col = {f: i for i, f in enumerate(features)}
+    out: list[str] = []
+    if x[col["last_frame_both"]] > 0 or x[col["frame_both"]] > 0:
+        out.append("in the traceback")
+    elif x[col["frame_file"]] > 0:
+        out.append("file in traceback")
+    if x[col["qual_mentioned"]] > 0:
+        out.append("qualified name mentioned")
+    elif x[col["name_in_code"]] > 0:
+        out.append("named in code span")
+    elif x[col["name_count"]] > 0:
+        out.append("named in issue")
+    if x[col["path_mentioned"]] > 0:
+        out.append("path mentioned")
+    elif x[col["module_mentioned"]] > 0:
+        out.append("module mentioned")
+    if x[col["class_in_code"]] > 0:
+        out.append("class named")
+    return tuple(out)
+
+
+def _confidence_band(prob: float | None, model: dict[str, Any] | None) -> str:
+    if prob is None:
+        return "too_short"
+    bands = (model or {}).get("bands", {"high": 0.8, "medium": 0.5})
+    if prob >= float(bands.get("high", 0.8)):
+        return "high"
+    if prob >= float(bands.get("medium", 0.5)):
+        return "medium"
+    return "low"
+
+
+def _build_guidance(
+    band: str,
+    prob: float | None,
+    agreement: float | None,
+    mention_cov: float | None,
+    dispersion: int,
+) -> str:
+    if band == "too_short":
+        return (
+            "Query is very short (<50 chars); confidence is uncalibrated. "
+            "Treat top hits as leads and add error messages, symbols, or stack traces."
+        )
+    pct = round((prob or 0.0) * 100)
+    notes: list[str] = []
+    if agreement is not None and agreement < 0.2:
+        notes.append("lexical and semantic retrievers disagree")
+    if mention_cov is not None and mention_cov < 0.35:
+        notes.append("most identifiers in the report did not match local symbols")
+    if dispersion >= 7:
+        notes.append(f"top-10 spans {dispersion} different files")
+    suffix = f" ({'; '.join(notes)})" if notes else ""
+    if band == "high":
+        return (
+            f"High confidence (~{pct}% hit@10){suffix}. "
+            "Inspect the top 1-3 functions directly before doing broad repository search."
+        )
+    if band == "medium":
+        return (
+            f"Medium confidence (~{pct}% hit@10){suffix}. "
+            "Verify the top 3-5 candidates and check callers/callees before committing to an edit."
+        )
+    return (
+        f"Low confidence (~{pct}% hit@10){suffix}. "
+        "Do NOT anchor on #1; widen search with grep/file exploration and verify assumptions."
+    )
+
+
+_CACHE_SCHEMA_VERSION = "v3"
+
+
+def _default_local_cache_path(root: Path) -> Path:
+    base = Path(
+        os.environ.get("ALLFATHER_LOCAL_CACHE_DIR")
+        or (Path.home() / ".cache" / "allfather" / "local")
+    )
+    key = hashlib.blake2b(str(root).encode("utf-8", "replace"), digest_size=12).hexdigest()
+    return base / f"{key}.sqlite"
+
+
+class _LocalDiskCache:
+    """Content-addressed SQLite cache for parsed local files and static unit vectors."""
+
+    def __init__(self, path: Path) -> None:
+        self._conn: sqlite3.Connection | None = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(path), timeout=2.0)
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS files ("
+                "rel TEXT PRIMARY KEY, mtime_ns INTEGER, size INTEGER, payload BLOB)"
+            )
+            conn.execute("CREATE TABLE IF NOT EXISTS vectors (unit_key BLOB PRIMARY KEY, vec BLOB)")
+            conn.execute("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)")
+            row = conn.execute("SELECT v FROM meta WHERE k='version'").fetchone()
+            if row is None or row[0] != _CACHE_SCHEMA_VERSION:
+                conn.execute("DELETE FROM files")
+                conn.execute("DELETE FROM vectors")
+                conn.execute(
+                    "INSERT OR REPLACE INTO meta(k, v) VALUES('version', ?)",
+                    (_CACHE_SCHEMA_VERSION,),
+                )
+                conn.commit()
+            self._conn = conn
+        except (OSError, sqlite3.Error):
+            self._conn = None
+
+    def get_file(self, rel: str, mtime_ns: int, size: int) -> _ParsedFile | None:
+        if self._conn is None:
+            return None
+        try:
+            row = self._conn.execute(
+                "SELECT payload FROM files WHERE rel=? AND mtime_ns=? AND size=?",
+                (rel, mtime_ns, size),
+            ).fetchone()
+            if row is None:
+                return None
+            return pickle.loads(row[0])
+        except (sqlite3.Error, pickle.UnpicklingError, EOFError, AttributeError):
+            return None
+
+    def put_files(self, items: list[tuple[str, _ParsedFile]]) -> None:
+        if self._conn is None or not items:
+            return
+        try:
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO files(rel, mtime_ns, size, payload) VALUES(?, ?, ?, ?)",
+                [
+                    (rel, pf.mtime_ns, pf.size, pickle.dumps(pf, protocol=pickle.HIGHEST_PROTOCOL))
+                    for rel, pf in items
+                ],
+            )
+            self._conn.commit()
+        except sqlite3.Error:
+            pass
+
+    def get_vectors(self, keys: list[bytes], dim: int) -> dict[bytes, np.ndarray]:
+        if self._conn is None or not keys:
+            return {}
+        out: dict[bytes, np.ndarray] = {}
+        try:
+            for start in range(0, len(keys), 500):
+                chunk = keys[start : start + 500]
+                q = ",".join("?" for _ in chunk)
+                for k, blob in self._conn.execute(
+                    f"SELECT unit_key, vec FROM vectors WHERE unit_key IN ({q})", chunk
+                ):
+                    arr = np.frombuffer(blob, dtype=np.float32)
+                    if arr.size == dim:
+                        out[bytes(k)] = arr.copy()
+        except sqlite3.Error:
+            return {}
+        return out
+
+    def put_vectors(self, items: list[tuple[bytes, np.ndarray]]) -> None:
+        if self._conn is None or not items:
+            return
+        try:
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO vectors(unit_key, vec) VALUES(?, ?)",
+                [(k, np.asarray(v, dtype=np.float32).tobytes()) for k, v in items],
+            )
+            self._conn.commit()
+        except sqlite3.Error:
+            pass
+
+    def close(self) -> None:
+        if self._conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                self._conn.close()
+            self._conn = None
+
+
+def default_reranker_adapter() -> Path | None:
+    """Locate the shipped multilingual Qwen3 LoRA adapter when present locally."""
+    env = os.environ.get("ALLFATHER_RERANK_ADAPTER")
+    if env:
+        p = Path(env)
+        return p if p.exists() else None
+    repo_root = Path(__file__).resolve().parents[2]
+    for cand in (
+        repo_root / "models" / "ce_multi" / "A" / "foldall",
+        repo_root / "models" / "ce_adapter",
+        Path.cwd() / "models" / "ce_multi" / "A" / "foldall",
+    ):
+        if (cand / "adapter_config.json").is_file():
+            return cand
+    return None
+
+
+def _enrich_universal_mentions(m: Mentions, query: str) -> Mentions:
+    u_frames, u_paths = universal.extract_universal_mentions(query)
+    if not u_frames and not u_paths:
+        return m
+    frame_paths = tuple(dict.fromkeys((*m.frame_paths, *(p for p, _ in u_frames))))
+    frame_names = m.frame_names | frozenset(n for _, n in u_frames if n)
+    py_paths = tuple(dict.fromkeys((*m.py_paths, *u_paths)))
+    last_frame = m.last_frame or (u_frames[-1] if u_frames else None)
+    return Mentions(
+        idents=m.idents,
+        code_idents=m.code_idents,
+        dotted=m.dotted,
+        frame_names=frame_names,
+        frame_paths=frame_paths,
+        py_paths=py_paths,
+        last_frame=last_frame,
+        multilang=m.multilang,
+    )
+
+
+def _blend_ce(order: np.ndarray, ce_scores: np.ndarray, depth: int, weight: float) -> np.ndarray:
+    n = min(depth, len(order), len(ce_scores))
+    if n < 2:
+        return order
+    base = np.array([-np.log1p(i + 1) for i in range(n)], dtype=np.float64)
+    ce = np.asarray(ce_scores[:n], dtype=np.float64)
+    b_std = float(base.std())
+    c_std = float(ce.std())
+    bz = (base - base.mean()) / b_std if b_std > 0 else np.zeros(n)
+    cz = (ce - ce.mean()) / c_std if c_std > 0 else np.zeros(n)
+    comb = bz + weight * cz
+    perm = np.argsort(-comb, kind="stable")
+    return np.concatenate([order[:n][perm], order[n:]])
+
+
+@dataclass(slots=True)
+class LocalEngine:
+    """Incremental offline bug localizer for any local repository directory."""
+
+    root: Path
+    assets_dir: Path = field(default_factory=default_assets_dir)
+    use_semantic: bool = True
+    persist_cache: bool = True
+    rerank_adapter: Path | None = None
+    rerank_depth: int = 50
+    _ranker: dict[str, Any] | None = field(default=None, init=False, repr=False)
+    _confidence: dict[str, Any] | None = field(default=None, init=False, repr=False)
+    _static: LocalStaticModel | None = field(default=None, init=False, repr=False)
+    _static_loaded: bool = field(default=False, init=False, repr=False)
+    _ce: Any = field(default=None, init=False, repr=False)
+    _ce_loaded: bool = field(default=False, init=False, repr=False)
+    _disk_cache: _LocalDiskCache | None = field(default=None, init=False, repr=False)
+    _disk_loaded: bool = field(default=False, init=False, repr=False)
+    _parsed_files: dict[str, _ParsedFile] = field(default_factory=dict, init=False, repr=False)
+    _unit_vectors: dict[bytes, np.ndarray] = field(default_factory=dict, init=False, repr=False)
+    _vocab: Vocab = field(default_factory=Vocab, init=False, repr=False)
+    _view: _SnapshotView | None = field(default=None, init=False, repr=False)
+    _view_signature: tuple[Any, ...] | None = field(default=None, init=False, repr=False)
+    _file_list_cache: dict[tuple[Any, ...], tuple[float, tuple[int, int] | None, list[str]]] = (
+        field(default_factory=dict, init=False, repr=False)
+    )
+    _git_intel: LocalGitIntel | None = field(default=None, init=False, repr=False)
+    _last_stats: dict[str, int] = field(default_factory=dict, init=False, repr=False)
+    _sync_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
+    _watch_stop: threading.Event | None = field(default=None, init=False, repr=False)
+    _watch_thread: threading.Thread | None = field(default=None, init=False, repr=False)
+    _watch_backend: str = field(default="none", init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.root = self.root.resolve()
+        self.assets_dir = self.assets_dir.resolve()
+
+    def _git(self) -> LocalGitIntel:
+        if self._git_intel is None:
+            self._git_intel = LocalGitIntel(self.root)
+        return self._git_intel
+
+    def start_watcher(
+        self,
+        *,
+        interval: float = 2.0,
+        include_tests: bool = False,
+        prefer_native: bool = True,
+    ) -> str:
+        """Keep the incremental index warm in a background daemon thread (ideal for MCP).
+
+        Uses OS filesystem events via optional ``watchfiles`` when installed, falling back
+        seamlessly to a zero-dependency polling thread otherwise.
+        """
+        if self._watch_thread is not None and self._watch_thread.is_alive():
+            return self._watch_backend
+        stop = threading.Event()
+        self._watch_stop = stop
+
+        watchfiles_mod: Any = None
+        if prefer_native:
+            with contextlib.suppress(ImportError):
+                import watchfiles as watchfiles_mod  # type: ignore[import-not-found]
+
+        if watchfiles_mod is not None:
+            self._watch_backend = "watchfiles"
+            debounce_ms = max(100, int(interval * 250))
+
+            def _watch_filter(_change: Any, path_str: str) -> bool:
+                try:
+                    rel_parts = Path(path_str).resolve().relative_to(self.root).parts
+                except ValueError:
+                    return False
+                return not any(
+                    part in _SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]
+                )
+
+            def _native_loop() -> None:
+                try:
+                    for _changes in watchfiles_mod.watch(
+                        self.root,
+                        stop_event=stop,
+                        debounce=debounce_ms,
+                        watch_filter=_watch_filter,
+                    ):
+                        if stop.is_set():
+                            break
+                        with contextlib.suppress(Exception):
+                            self._file_list_cache.clear()
+                            self.sync(include_tests=include_tests, force_refresh=True)
+                except Exception:
+                    # If the OS watcher fails (e.g. inotify limit), fall back to polling cleanly.
+                    self._watch_backend = "polling"
+                    while not stop.wait(max(0.25, interval)):
+                        with contextlib.suppress(Exception):
+                            self.sync(include_tests=include_tests)
+
+            t = threading.Thread(target=_native_loop, name="allfather-watch-native", daemon=True)
+            self._watch_thread = t
+            t.start()
+            return self._watch_backend
+
+        self._watch_backend = "polling"
+
+        def _poll_loop() -> None:
+            while not stop.wait(max(0.25, interval)):
+                with contextlib.suppress(Exception):
+                    self.sync(include_tests=include_tests)
+
+        t = threading.Thread(target=_poll_loop, name="allfather-watch-poll", daemon=True)
+        self._watch_thread = t
+        t.start()
+        return self._watch_backend
+
+    def stop_watcher(self) -> None:
+        if self._watch_stop is not None:
+            self._watch_stop.set()
+            self._watch_stop = None
+        if self._watch_thread is not None:
+            self._watch_thread.join(timeout=2.0)
+            self._watch_thread = None
+        self._watch_backend = "none"
+
+    def close(self) -> None:
+        self.stop_watcher()
+        if self._disk_cache is not None:
+            self._disk_cache.close()
+            self._disk_cache = None
+
+    def _get_reranker(self) -> Any:
+        if self.rerank_adapter is None:
+            return None
+        if not self._ce_loaded:
+            self._ce_loaded = True
+            try:
+                import torch
+
+                from allfather.rank.cross_encoder import CrossEncoder
+
+                device = (
+                    "cuda"
+                    if torch.cuda.is_available()
+                    else "mps"
+                    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()
+                    else "cpu"
+                )
+                self._ce = CrossEncoder(adapter=self.rerank_adapter, device=device)
+            except Exception:
+                self._ce = None
+        return self._ce
+
+    def _get_disk_cache(self) -> _LocalDiskCache | None:
+        if not self.persist_cache:
+            return None
+        if not self._disk_loaded:
+            self._disk_loaded = True
+            self._disk_cache = _LocalDiskCache(_default_local_cache_path(self.root))
+        return self._disk_cache
+
+    def _git_index_sig(self) -> tuple[int, int] | None:
+        idx = self.root / ".git" / "index"
+        try:
+            st = os.stat(idx)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None
+
+    def _cached_repo_files(
+        self, languages: frozenset[str], scope: str | None, *, force_refresh: bool = False
+    ) -> list[str]:
+        key = (languages, scope or "")
+        git_sig = self._git_index_sig()
+        now = time.monotonic()
+        if not force_refresh and key in self._file_list_cache:
+            cached_at, cached_git_sig, cached_paths = self._file_list_cache[key]
+            if git_sig is not None and cached_git_sig == git_sig and (now - cached_at) < 5.0:
+                return cached_paths
+            if git_sig is None and (now - cached_at) < 2.0:
+                return cached_paths
+        paths = _list_repo_files(self.root, languages, scope)
+        self._file_list_cache[key] = (now, git_sig, paths)
+        return paths
+
+    def _load_models(self) -> None:
+        if self._ranker is None:
+            ranker_path = self.assets_dir / "ranker.json"
+            if ranker_path.is_file():
+                self._ranker = json.loads(ranker_path.read_text(encoding="utf-8"))
+        if self._confidence is None:
+            conf_path = self.assets_dir / "confidence.json"
+            if conf_path.is_file():
+                self._confidence = json.loads(conf_path.read_text(encoding="utf-8"))
+        if self.use_semantic and not self._static_loaded:
+            self._static_loaded = True
+            static_path = self.assets_dir / "static-model.bin"
+            if static_path.is_file():
+                self._static = LocalStaticModel(static_path)
+
+    def _languages(self) -> frozenset[str]:
+        self._load_models()
+        if self._ranker and self._ranker.get("meta", {}).get("languages"):
+            return frozenset(self._ranker["meta"]["languages"])
+        return frozenset(multi.EXTENSIONS.values())
+
+    def sync(
+        self,
+        *,
+        include_tests: bool = False,
+        scope: str | None = None,
+        force_refresh: bool = False,
+    ) -> tuple[_SnapshotView, float]:
+        """Incrementally synchronize the index with the current working tree on disk."""
+        with self._sync_lock:
+            return self._sync_unlocked(
+                include_tests=include_tests, scope=scope, force_refresh=force_refresh
+            )
+
+    def _sync_unlocked(
+        self,
+        *,
+        include_tests: bool = False,
+        scope: str | None = None,
+        force_refresh: bool = False,
+    ) -> tuple[_SnapshotView, float]:
+        t0 = time.perf_counter()
+        self._load_models()
+        languages = self._languages()
+        all_paths = self._cached_repo_files(languages, scope, force_refresh=force_refresh)
+        selected = (
+            all_paths
+            if include_tests
+            else [p for p in all_paths if not universal.is_universal_test_path(p)]
+        )
+        if not selected and all_paths:
+            selected = all_paths
+
+        disk = self._get_disk_cache()
+        root_prefix = str(self.root) + os.sep
+        reparsed = 0
+        reused = 0
+        newly_parsed: list[tuple[str, _ParsedFile]] = []
+        file_sigs: list[tuple[str, int, int]] = []
+        active_files: list[tuple[str, _ParsedFile]] = []
+
+        for rel in selected:
+            full_str = root_prefix + (rel.replace("/", os.sep) if os.sep != "/" else rel)
+            try:
+                st = os.stat(full_str)
+            except OSError:
+                continue
+            cached = self._parsed_files.get(rel)
+            if (
+                cached is not None
+                and cached.mtime_ns == st.st_mtime_ns
+                and cached.size == st.st_size
+            ):
+                reused += 1
+                parsed = cached
+            else:
+                from_disk = (
+                    disk.get_file(rel, st.st_mtime_ns, st.st_size) if disk is not None else None
+                )
+                if from_disk is not None:
+                    self._parsed_files[rel] = from_disk
+                    reused += 1
+                    parsed = from_disk
+                else:
+                    parsed = _parse_local_file(self.root, rel, st)
+                    if parsed is None:
+                        self._parsed_files.pop(rel, None)
+                        continue
+                    self._parsed_files[rel] = parsed
+                    newly_parsed.append((rel, parsed))
+                    reparsed += 1
+            if parsed.units or parsed.module_unit is not None:
+                active_files.append((rel, parsed))
+                file_sigs.append((rel, parsed.mtime_ns, parsed.size))
+
+        if newly_parsed and disk is not None:
+            disk.put_files(newly_parsed)
+
+        sig = (include_tests, scope or "", tuple(file_sigs), self._static is not None)
+        if self._view is not None and self._view_signature == sig:
+            self._last_stats = {
+                "files_reparsed": 0,
+                "files_reused": reused,
+                "units_embedded": 0,
+            }
+            return self._view, (time.perf_counter() - t0) * 1000.0
+
+        units: list[LocalUnit] = []
+        module_units: list[LocalUnit] = []
+        files: list[str] = []
+        file_of_list: list[int] = []
+        doc_vecs: list[TermVec] = []
+        path_vecs: list[TermVec] = []
+        names: Counter[str] = Counter()
+        raw_imports: dict[str, tuple[str, ...]] = {}
+        refs_by_file: dict[str, tuple[tuple[str, int, str], ...]] = {}
+
+        for rel, parsed in active_files:
+            raw_imports[rel] = parsed.imports
+            refs_by_file[rel] = parsed.refs
+            if parsed.module_unit is not None:
+                module_units.append(parsed.module_unit)
+            if not parsed.units:
+                continue
+            file_idx = len(files)
+            files.append(rel)
+            path_vecs.append(self._vocab.vectorize(parsed.path_terms))
+            for u, tc in zip(parsed.units, parsed.term_counts, strict=True):
+                units.append(u)
+                file_of_list.append(file_idx)
+                doc_vecs.append(self._vocab.vectorize(tc))
+                names[u.qualname.rsplit(".", 1)[-1]] += 1
+
+        all_active_paths = [rel for rel, _ in active_files]
+        imports_by_file, imported_by_file = _build_import_graph(all_active_paths, raw_imports)
+
+        n_docs = len(units)
+        n_terms = len(self._vocab)
+        file_of_doc = np.array(file_of_list, dtype=np.int64)
+        if n_docs:
+            content = tf_matrix(doc_vecs, n_terms)
+            doc_file = sp.csr_matrix(
+                (np.ones(n_docs, np.float32), (np.arange(n_docs), file_of_doc)),
+                shape=(n_docs, len(files)),
+            )
+            tf = content + doc_file @ tf_matrix(path_vecs, n_terms)
+        else:
+            tf = sp.csc_matrix((0, max(n_terms, 1)), dtype=np.float32)
+
+        bm25 = BM25Index(tf, BM25Params())
+        graph = _build_call_graph(units, file_of_doc)
+        graph_csc = graph.tocsc()
+
+        embedded_new = 0
+        embeddings: np.ndarray | None = None
+        if self._static is not None and n_docs:
+            unknown_keys = list(
+                dict.fromkeys(u.key for u in units if u.key not in self._unit_vectors)
+            )
+            if unknown_keys and disk is not None:
+                self._unit_vectors.update(disk.get_vectors(unknown_keys, self._static.dim))
+            missing_keys: list[bytes] = []
+            missing_texts: list[str] = []
+            seen_missing: set[bytes] = set()
+            for u in units:
+                if u.key not in self._unit_vectors and u.key not in seen_missing:
+                    seen_missing.add(u.key)
+                    missing_keys.append(u.key)
+                    missing_texts.append(_unit_text(u.qualname, u.text))
+            if missing_keys:
+                vecs = self._static.encode(missing_texts)
+                new_vecs: list[tuple[bytes, np.ndarray]] = []
+                for key, vec in zip(missing_keys, vecs, strict=True):
+                    self._unit_vectors[key] = vec
+                    new_vecs.append((key, vec))
+                if disk is not None:
+                    disk.put_vectors(new_vecs)
+                embedded_new = len(missing_keys)
+            embeddings = np.vstack([self._unit_vectors[u.key] for u in units]).astype(np.float32)
+
+        ids = [u.id for u in units]
+        view = _SnapshotView(
+            ids=ids,
+            index=bm25,
+            file_of_doc=file_of_doc,
+            files=files,
+            units=units,
+            names=names,
+            graph=graph,
+            graph_csc=graph_csc,
+            embeddings=embeddings,
+            id_to_row={uid: idx for idx, uid in enumerate(ids)},
+            module_units=module_units,
+            imports_by_file=imports_by_file,
+            imported_by_file=imported_by_file,
+            raw_imports_by_file=raw_imports,
+            refs_by_file=refs_by_file,
+        )
+        self._view = view
+        self._view_signature = sig
+        self._last_stats = {
+            "files_reparsed": reparsed,
+            "files_reused": reused,
+            "units_embedded": embedded_new,
+        }
+        return view, (time.perf_counter() - t0) * 1000.0
+
+    def status(self, *, include_tests: bool = False, scope: str | None = None) -> dict[str, Any]:
+        view, index_ms = self.sync(include_tests=include_tests, scope=scope)
+        lang_counts = Counter(
+            universal.detect_language(f, allow_tier3=True) or "unknown" for f in view.files
+        )
+        return {
+            "root": str(self.root),
+            "files_indexed": len(view.files),
+            "units_indexed": len(view.units),
+            "languages": dict(lang_counts.most_common()),
+            "semantic_ready": self._static is not None,
+            "ranker_ready": self._ranker is not None,
+            "confidence_ready": self._confidence is not None,
+            "reranker_ready": self.rerank_adapter is not None,
+            "watcher_running": bool(self._watch_thread and self._watch_thread.is_alive()),
+            "watcher_backend": self._watch_backend,
+            "index_ms": round(index_ms, 1),
+            **self._last_stats,
+        }
+
+    def locate(
+        self,
+        query: str,
+        *,
+        top_k_results: int = 10,
+        include_tests: bool = False,
+        scope: str | None = None,
+        include_text: bool = False,
+    ) -> LocateResult:
+        view, index_ms = self.sync(include_tests=include_tests, scope=scope)
+        t0 = time.perf_counter()
+        if not view.units or not query.strip():
+            diag = Diagnostics(
+                confidence=None,
+                confidence_band="too_short",
+                top1_top2_margin=0.0,
+                lexical_semantic_agreement=None,
+                mention_coverage=None,
+                mentioned_symbols=0,
+                resolved_mentions=0,
+                file_dispersion=0,
+                pool_size=0,
+                guidance="No matching functions found in the indexed repository.",
+            )
+            return LocateResult(
+                root=str(self.root),
+                stage="empty",
+                query_chars=len(query),
+                files_indexed=len(view.files),
+                units_indexed=len(view.units),
+                index_ms=index_ms,
+                query_ms=(time.perf_counter() - t0) * 1000.0,
+                hits=(),
+                files=(),
+                diagnostics=diag,
+            )
+
+        title, code = issue_fields(query)
+        lex = view.index.scores(self._vocab.lookup(code_counts(query)))
+        title_lex = view.index.scores(self._vocab.lookup(code_counts(title)))
+        code_lex = (
+            view.index.scores(self._vocab.lookup(code_counts(code)))
+            if code
+            else np.zeros(len(view.units), np.float32)
+        )
+
+        sem: np.ndarray | None = None
+        title_sem: np.ndarray | None = None
+        if self._static is not None and view.embeddings is not None:
+            qvecs = self._static.encode([query, title])
+            sem = (view.embeddings @ qvecs[0]).astype(np.float32)
+            title_sem = (view.embeddings @ qvecs[1]).astype(np.float32)
+
+        multilang = bool(self._ranker and self._ranker.get("meta", {}).get("multilang", True))
+        mentions = _enrich_universal_mentions(Mentions.parse(query, multilang=multilang), query)
+
+        use_semantic_stage = (
+            self._ranker is not None
+            and "semantic" in self._ranker
+            and sem is not None
+            and title_sem is not None
+        )
+        rows, X = extract(
+            view,
+            lex,
+            title_lex,
+            code_lex,
+            mentions,
+            view.names,
+            sem if use_semantic_stage else None,
+            title_sem if use_semantic_stage else None,
+        )
+
+        if self._ranker is not None and len(rows):
+            stage_name = "semantic" if use_semantic_stage else "instant"
+            stage = self._ranker[stage_name]
+            scores = predict_many(stage, X)
+            order = np.argsort(-scores, kind="stable")
+            ce = self._get_reranker()
+            if ce is not None and len(order) >= 2:
+                head_n = min(self.rerank_depth, len(order))
+                docs = [
+                    _unit_text(view.units[int(rows[p])].qualname, view.units[int(rows[p])].text)
+                    for p in order[:head_n]
+                ]
+                ce_scores = ce.score(query, docs)
+                top_langs = [
+                    universal.detect_language(view.units[int(rows[p])].path, allow_tier3=True)
+                    for p in order[:head_n]
+                ]
+                py_share = sum(1 for lg in top_langs if lg == multi.PYTHON) / max(1, len(top_langs))
+                weight = 1.0 if py_share > 0.5 else 2.0
+                order = _blend_ce(order, ce_scores, head_n, weight)
+                stage_name = "rerank"
+            explanations = _explain_candidates(
+                stage, X, scores, order[: min(top_k_results, len(order))].tolist()
+            )
+        else:
+            stage_name = "bm25"
+            stage = None
+            rows = top_k(lex, max(top_k_results, 50))
+            scores = lex[rows].astype(np.float64)
+            order = np.arange(len(rows))
+            explanations = [() for _ in range(min(top_k_results, len(order)))]
+
+        graph = view.graph
+        graph_t = view.graph_csc
+        hits: list[HitExplanation] = []
+        for rank_idx, pos in enumerate(order[:top_k_results]):
+            doc_row = int(rows[pos])
+            unit = view.units[doc_row]
+            callee_ids = tuple(view.ids[int(c)] for c in graph.getrow(doc_row).indices[:8])
+            caller_ids = tuple(view.ids[int(c)] for c in graph_t.getcol(doc_row).indices[:8])
+            reasons = _reasons_for_row(X[pos], FEATURES) if stage is not None else ()
+            hits.append(
+                HitExplanation(
+                    id=unit.id,
+                    path=unit.path,
+                    qualname=unit.qualname,
+                    kind=unit.kind,
+                    start_line=unit.start_line,
+                    end_line=unit.end_line,
+                    score=float(scores[pos]),
+                    bm25=float(lex[doc_row]),
+                    semantic=float(sem[doc_row]) if sem is not None else None,
+                    reasons=reasons,
+                    why=explanations[rank_idx] if rank_idx < len(explanations) else (),
+                    callers=caller_ids,
+                    callees=callee_ids,
+                    text=unit.text if include_text else None,
+                )
+            )
+
+        file_hits: list[FileHit] = []
+        if (
+            self._ranker is not None
+            and "file" in self._ranker
+            and use_semantic_stage
+            and sem is not None
+            and title_sem is not None
+            and len(rows)
+        ):
+            frows, XF = file_features(
+                view, lex, title_lex, code_lex, sem, title_sem, mentions, rows, X, scores
+            )
+            fscores = predict_many(self._ranker["file"], XF)
+            forder = np.argsort(-fscores, kind="stable")[:top_k_results]
+            funcs_by_file: dict[str, list[str]] = {}
+            for pos in order:
+                u = view.units[int(rows[pos])]
+                funcs_by_file.setdefault(u.path, []).append(u.qualname)
+            for fp in forder:
+                fpath = view.files[int(frows[fp])]
+                file_hits.append(
+                    FileHit(
+                        path=fpath,
+                        score=float(fscores[fp]),
+                        functions=tuple(funcs_by_file.get(fpath, [])[:4]),
+                    )
+                )
+        else:
+            seen_files: dict[str, list[str]] = {}
+            file_scores: dict[str, float] = {}
+            for h in hits:
+                seen_files.setdefault(h.path, []).append(h.qualname)
+                file_scores[h.path] = max(file_scores.get(h.path, -1e9), h.score)
+            for fpath, fscore in sorted(file_scores.items(), key=lambda kv: -kv[1])[:top_k_results]:
+                file_hits.append(
+                    FileHit(path=fpath, score=fscore, functions=tuple(seen_files[fpath][:4]))
+                )
+
+        conf_prob: float | None = None
+        if (
+            self._confidence is not None
+            and use_semantic_stage
+            and len(scores)
+            and len(query.strip()) >= MIN_CHARS
+        ):
+            cfeat = confidence_features(scores, X[:, : len(FEATURES)], len(query))
+            conf_prob = float(predict_confidence(self._confidence, cfeat)[0])
+        band = _confidence_band(conf_prob, self._confidence)
+
+        margin = float(scores[order[0]] - scores[order[1]]) if len(order) >= 2 else 0.0
+        agreement: float | None = None
+        if sem is not None and len(view.units):
+            lex_top = {int(i) for i in top_k(lex, 10) if lex[i] > 0}
+            sem_top = {int(i) for i in top_k(sem, 10)}
+            union = lex_top | sem_top
+            agreement = len(lex_top & sem_top) / len(union) if union else 0.0
+
+        code_idents = {n for n in mentions.code_idents if len(n) > 2} | mentions.frame_names
+        resolved = sum(1 for n in code_idents if view.names.get(n, 0) > 0)
+        mention_cov = (resolved / len(code_idents)) if code_idents else None
+        dispersion = len({h.path for h in hits[:10]})
+        top_tiers = [universal.language_tier(h.path) for h in hits[:5]]
+        calibrated = not top_tiers or (sum(1 for t in top_tiers if t == 1) * 2 >= len(top_tiers))
+        guidance = _build_guidance(band, conf_prob, agreement, mention_cov, dispersion)
+        if not calibrated and band != "too_short":
+            guidance += (
+                " Note: top results are in Tier-2/3 languages outside the 6-language calibration "
+                "set; treat the confidence percentage as a rough lead."
+            )
+
+        diag = Diagnostics(
+            confidence=conf_prob,
+            confidence_band=band,
+            top1_top2_margin=margin,
+            lexical_semantic_agreement=agreement,
+            mention_coverage=mention_cov,
+            mentioned_symbols=len(code_idents),
+            resolved_mentions=resolved,
+            file_dispersion=dispersion,
+            pool_size=len(rows),
+            guidance=guidance,
+            confidence_calibrated=calibrated,
+        )
+        all_repo_paths = self._cached_repo_files(self._languages(), scope)
+        top_paths = list(dict.fromkeys(h.path for h in hits[:3]))
+        co_map: dict[str, dict[str, Any]] = {}
+        git_intel = self._git()
+        existing_set = set(all_repo_paths)
+        for src in top_paths:
+            for partner in git_intel.co_changes(
+                src, limit=5, include_tests=False, existing_paths=existing_set
+            ):
+                if partner.path in top_paths:
+                    continue
+                prev = co_map.get(partner.path)
+                if prev is None or partner.score > prev["score"]:
+                    co_map[partner.path] = {**partner.to_dict(), "with": src}
+        co_changes = tuple(sorted(co_map.values(), key=lambda x: (-x["score"], x["path"]))[:6])
+        related_tests = tuple(git_intel.related_tests(top_paths, all_repo_paths, limit=6))
+
+        return LocateResult(
+            root=str(self.root),
+            stage=stage_name,
+            query_chars=len(query),
+            files_indexed=len(view.files),
+            units_indexed=len(view.units),
+            index_ms=index_ms,
+            query_ms=(time.perf_counter() - t0) * 1000.0,
+            hits=tuple(hits),
+            files=tuple(file_hits),
+            diagnostics=diag,
+            co_changes=co_changes,
+            related_tests=related_tests,
+        )
+
+    def inspect_symbol(
+        self,
+        symbol_id: str,
+        *,
+        include_tests: bool = True,
+        context_lines: int = 0,
+    ) -> dict[str, Any] | None:
+        view, _ = self.sync(include_tests=include_tests)
+        match_idx = view.id_to_row.get(symbol_id, -1)
+        if match_idx < 0:
+            matches = [i for i, u in enumerate(view.units) if u.qualname == symbol_id]
+            if len(matches) == 1:
+                match_idx = matches[0]
+            else:
+                return None
+        unit = view.units[match_idx]
+        source = unit.text
+        start = unit.start_line
+        end = unit.end_line
+        if context_lines > 0:
+            try:
+                raw_lines = (
+                    (self.root / unit.path)
+                    .read_text(encoding="utf-8", errors="replace")
+                    .splitlines()
+                )
+                start = max(1, unit.start_line - context_lines)
+                end = min(len(raw_lines), unit.end_line + context_lines)
+                source = "\n".join(raw_lines[start - 1 : end])
+            except OSError:
+                pass
+        graph = view.graph
+        graph_t = view.graph_csc
+        return {
+            "id": unit.id,
+            "path": unit.path,
+            "qualname": unit.qualname,
+            "kind": unit.kind,
+            "start_line": start,
+            "end_line": end,
+            "callers": [view.ids[int(c)] for c in graph_t.getcol(match_idx).indices[:16]],
+            "callees": [view.ids[int(c)] for c in graph.getrow(match_idx).indices[:16]],
+            "text": source,
+        }
+
+    def call_neighbors(
+        self, symbol_id: str, *, include_tests: bool = False, depth: int = 1
+    ) -> dict[str, Any] | None:
+        view, _ = self.sync(include_tests=include_tests)
+        idx = view.id_to_row.get(symbol_id)
+        if idx is None:
+            return None
+        depth = max(1, min(depth, 3))
+        graph = view.graph
+        graph_t = view.graph_csc
+        callers: set[int] = set()
+        callees: set[int] = set()
+        frontier_up = {idx}
+        frontier_down = {idx}
+        for _ in range(depth):
+            next_up: set[int] = set()
+            for node in frontier_up:
+                for c in graph_t.getcol(node).indices:
+                    ci = int(c)
+                    if ci != idx and ci not in callers:
+                        callers.add(ci)
+                        next_up.add(ci)
+            frontier_up = next_up
+            next_down: set[int] = set()
+            for node in frontier_down:
+                for c in graph.getrow(node).indices:
+                    ci = int(c)
+                    if ci != idx and ci not in callees:
+                        callees.add(ci)
+                        next_down.add(ci)
+            frontier_down = next_down
+        return {
+            "id": view.ids[idx],
+            "depth": depth,
+            "callers": [
+                {
+                    "id": view.units[i].id,
+                    "path": view.units[i].path,
+                    "start_line": view.units[i].start_line,
+                    "end_line": view.units[i].end_line,
+                }
+                for i in sorted(callers)[:25]
+            ],
+            "callees": [
+                {
+                    "id": view.units[i].id,
+                    "path": view.units[i].path,
+                    "start_line": view.units[i].start_line,
+                    "end_line": view.units[i].end_line,
+                }
+                for i in sorted(callees)[:25]
+            ],
+        }
+
+    def find_references(
+        self,
+        symbol: str,
+        *,
+        scope: str | None = None,
+        include_tests: bool = True,
+        limit: int = 50,
+    ) -> dict[str, Any]:
+        """AST-accurate cross-repository symbol references across all 6 languages (skips comments/strings)."""
+        t0 = time.perf_counter()
+        view, index_ms = self.sync(include_tests=include_tests, scope=scope)
+        target_path: str | None = None
+        target_name = symbol.strip()
+        if "::" in target_name:
+            target_path, qual = target_name.split("::", 1)
+            target_name = qual.rsplit(".", 1)[-1]
+        elif "." in target_name:
+            target_name = target_name.rsplit(".", 1)[-1]
+        if not target_name:
+            return {"symbol": symbol, "total": 0, "references": [], "query_ms": 0.0}
+
+        units_by_file: dict[str, list[LocalUnit]] = defaultdict(list)
+        for u in view.units:
+            units_by_file[u.path].append(u)
+
+        matches: list[dict[str, Any]] = []
+        file_lines_cache: dict[str, list[str]] = {}
+
+        def _line_text(rel: str, ln: int) -> str:
+            lines = file_lines_cache.get(rel)
+            if lines is None:
+                try:
+                    lines = (
+                        (self.root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+                    )
+                except OSError:
+                    lines = []
+                file_lines_cache[rel] = lines
+            return lines[ln - 1].strip()[:180] if 1 <= ln <= len(lines) else ""
+
+        for rel, refs in view.refs_by_file.items():
+            file_units = units_by_file.get(rel, [])
+            for name, line, kind in refs:
+                if name != target_name:
+                    continue
+                enclosing = f"{rel}::<module>"
+                ref_kind = kind
+                best_span = 10**9
+                for u in file_units:
+                    if u.start_line <= line <= u.end_line:
+                        span = u.end_line - u.start_line
+                        if span < best_span:
+                            best_span = span
+                            enclosing = u.id
+                        if line == u.start_line and u.qualname.rsplit(".", 1)[-1] == target_name:
+                            ref_kind = "definition"
+                matches.append(
+                    {
+                        "path": rel,
+                        "line": line,
+                        "kind": ref_kind,
+                        "enclosing": enclosing,
+                        "snippet": _line_text(rel, line),
+                        "same_file": target_path == rel if target_path else False,
+                    }
+                )
+
+        kind_rank = {"definition": 0, "call": 1, "reference": 2}
+        matches.sort(
+            key=lambda m: (
+                0 if m["same_file"] else 1,
+                kind_rank.get(m["kind"], 3),
+                m["path"],
+                m["line"],
+            )
+        )
+        total = len(matches)
+        trimmed = [
+            {k: v for k, v in m.items() if k != "same_file"} for m in matches[: max(1, limit)]
+        ]
+        return {
+            "symbol": symbol,
+            "target_name": target_name,
+            "total": total,
+            "truncated": total > len(trimmed),
+            "index_ms": round(index_ms, 1),
+            "query_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "references": trimmed,
+        }
+
+    def search_code(
+        self,
+        query: str,
+        *,
+        top_k_results: int = 20,
+        scope: str | None = None,
+        regex: bool = False,
+        case_sensitive: bool = False,
+        include_modules: bool = True,
+    ) -> dict[str, Any]:
+        """Dual-mode structured code search: supports filters (`lang:`, `path:`, `-path:`,
+        `file:`, `kind:`, `sym:`, `calls:`, `calledby:`, `imports:`, `tests:`), `/regex/`,
+        module-level units, and hybrid BM25 + static-embedding ranking on free text."""
+        t0 = time.perf_counter()
+        parsed = parse_search_query(query, default_regex=regex, case_sensitive=case_sensitive)
+        include_tests = parsed.tests in ("yes", "only")
+        view, index_ms = self.sync(include_tests=include_tests, scope=scope)
+
+        all_units: list[LocalUnit] = list(view.units)
+        if include_modules:
+            all_units.extend(view.module_units)
+
+        callers_by_name: dict[str, set[str]] = defaultdict(set)
+        callees_by_name: dict[str, set[str]] = defaultdict(set)
+        if parsed.calledby or parsed.calls:
+            for idx, u in enumerate(view.units):
+                short = u.qualname.rsplit(".", 1)[-1].lower()
+                for c_idx in view.graph.getrow(idx).indices:
+                    callee_u = view.units[int(c_idx)]
+                    callees_by_name[short].add(callee_u.id)
+                    callers_by_name[callee_u.qualname.rsplit(".", 1)[-1].lower()].add(u.id)
+
+        def _matches_filters(u: LocalUnit) -> bool:
+            if parsed.tests == "only" and not universal.is_universal_test_path(u.path):
+                return False
+            if parsed.tests == "no" and universal.is_universal_test_path(u.path):
+                return False
+            if parsed.langs:
+                lang = universal.detect_language(u.path, allow_tier3=True) or ""
+                if lang not in parsed.langs:
+                    return False
+            if parsed.kinds and u.kind not in parsed.kinds:
+                return False
+            p_low = u.path.lower()
+            for inc in parsed.paths:
+                if inc not in p_low:
+                    return False
+            for exc in parsed.exclude_paths:
+                if exc in p_low:
+                    return False
+            for fpat in parsed.files:
+                fname = u.path.rsplit("/", 1)[-1].lower()
+                if not (fnmatch.fnmatch(fname, fpat) or fpat in fname):
+                    return False
+            for spat in parsed.syms:
+                q_low = u.qualname.lower()
+                short = q_low.rsplit(".", 1)[-1]
+                if not (
+                    fnmatch.fnmatch(q_low, spat) or fnmatch.fnmatch(short, spat) or spat in q_low
+                ):
+                    return False
+            for cname in parsed.calls:
+                low_calls = {c.lower() for c in u.calls}
+                if cname not in low_calls and u.id not in callers_by_name.get(cname, set()):
+                    return False
+            for caller_name in parsed.calledby:
+                if u.id not in callees_by_name.get(caller_name, set()):
+                    return False
+            for imp in parsed.imports:
+                raw_imps = view.raw_imports_by_file.get(u.path, ())
+                res_imps = view.imports_by_file.get(u.path, ())
+                if not any(imp in x.lower() for x in (*raw_imps, *res_imps)):
+                    return False
+            return True
+
+        filtered = [u for u in all_units if _matches_filters(u)]
+
+        pattern: re.Pattern[str] | None = None
+        if parsed.regex_pattern:
+            flags = 0 if parsed.case_sensitive else re.IGNORECASE
+            try:
+                pattern = re.compile(parsed.regex_pattern, flags)
+            except re.error as err:
+                return {
+                    "query": query,
+                    "error": f"invalid regex: {err}",
+                    "filters": parsed.to_dict(),
+                    "hits": [],
+                }
+
+        lex_scores: np.ndarray | None = None
+        sem_scores: np.ndarray | None = None
+        free = parsed.free_text.strip()
+        if free and len(view.units):
+            lex_scores = view.index.scores(self._vocab.lookup(code_counts(free)))
+            if self._static is not None and view.embeddings is not None:
+                qv = self._static.encode([free])[0]
+                sem_scores = (view.embeddings @ qv).astype(np.float32)
+
+        free_tokens = list(code_counts(free).keys()) if free else []
+        scored: list[tuple[float, LocalUnit, list[dict[str, Any]]]] = []
+        lex_max = float(lex_scores.max()) if lex_scores is not None and len(lex_scores) else 0.0
+
+        for u in filtered:
+            line_hits: list[dict[str, Any]] = []
+            if pattern is not None:
+                for offset, ln in enumerate(u.text.splitlines()):
+                    if pattern.search(ln):
+                        line_hits.append({"line": u.start_line + offset, "text": ln.strip()[:180]})
+                        if len(line_hits) >= 4:
+                            break
+                if not line_hits:
+                    continue
+
+            score = 0.0
+            row = view.id_to_row.get(u.id)
+            if row is not None:
+                if lex_scores is not None and lex_max > 0:
+                    score += 2.0 * (float(lex_scores[row]) / lex_max)
+                if sem_scores is not None:
+                    score += max(0.0, float(sem_scores[row]))
+            elif free_tokens:
+                u_counts = code_counts(f"{u.path}\n{u.text}")
+                overlap = sum(1 for t in free_tokens if u_counts.get(t, 0) > 0)
+                if overlap == 0 and pattern is None:
+                    continue
+                score += overlap / max(1, len(free_tokens))
+
+            if pattern is not None:
+                score += 1.5 + 0.1 * len(line_hits)
+            if free and score <= 0 and pattern is None:
+                continue
+            scored.append((score, u, line_hits))
+
+        scored.sort(key=lambda item: (-item[0], item[1].path, item[1].start_line))
+        top_items = scored[: max(1, top_k_results)]
+        results = [
+            {
+                "id": u.id,
+                "path": u.path,
+                "qualname": u.qualname,
+                "kind": u.kind,
+                "language": universal.detect_language(u.path, allow_tier3=True) or "unknown",
+                "start_line": u.start_line,
+                "end_line": u.end_line,
+                "score": round(sc, 4),
+                "matches": lhits,
+                "preview": "\n".join(u.text.splitlines()[:6])[:400],
+            }
+            for sc, u, lhits in top_items
+        ]
+        return {
+            "query": query,
+            "filters": parsed.to_dict(),
+            "total_matched": len(scored),
+            "index_ms": round(index_ms, 1),
+            "query_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "hits": results,
+        }
+
+    def co_change_neighbors(
+        self,
+        target: str,
+        *,
+        limit: int = 8,
+        include_tests: bool = True,
+    ) -> dict[str, Any]:
+        """Git temporal co-change partners, companion tests, AST import neighbors, and churn."""
+        t0 = time.perf_counter()
+        view, index_ms = self.sync(include_tests=True)
+        symbol_id: str | None = None
+        if "::" in target:
+            path, _ = target.split("::", 1)
+            symbol_id = target
+        else:
+            path = target.replace("\\", "/")
+
+        all_paths = self._cached_repo_files(self._languages(), None)
+        existing = set(all_paths)
+        git_intel = self._git()
+        partners = [
+            p.to_dict()
+            for p in git_intel.co_changes(
+                path, limit=limit, include_tests=include_tests, existing_paths=existing
+            )
+        ]
+        tests = git_intel.related_tests([path], all_paths, limit=limit)
+        summary = git_intel.file_summary(path)
+        imports = list(view.imports_by_file.get(path, ()))[:16]
+        imported_by = list(view.imported_by_file.get(path, ()))[:16]
+        out: dict[str, Any] = {
+            "target": target,
+            "path": path,
+            "index_ms": round(index_ms, 1),
+            "query_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "co_changes": partners,
+            "related_tests": tests,
+            "imports": imports,
+            "imported_by": imported_by,
+            **summary,
+        }
+        if symbol_id is not None:
+            cal = self.call_neighbors(symbol_id, include_tests=include_tests, depth=1)
+            if cal is not None:
+                out["callers"] = cal["callers"]
+                out["callees"] = cal["callees"]
+        return out
+
+    def diff_impact(
+        self,
+        ref: str | None = None,
+        *,
+        depth: int = 2,
+        limit: int = 15,
+    ) -> dict[str, Any]:
+        """Map git diff changes to exact modified Tree-sitter symbols, reverse call/import
+        blast radius, likely forgotten co-changed files, and recommended tests to run."""
+        t0 = time.perf_counter()
+        view, index_ms = self.sync(include_tests=True, force_refresh=True)
+        git_intel = self._git()
+        changed = git_intel.working_diff(ref=ref)
+        changed_paths = [c.path for c in changed]
+        changed_set = set(changed_paths)
+
+        units_by_file: dict[str, list[LocalUnit]] = defaultdict(list)
+        for u in view.units:
+            units_by_file[u.path].append(u)
+
+        modified_symbols: list[dict[str, Any]] = []
+        mod_symbol_ids: list[str] = []
+        for cf in changed:
+            touched = set(cf.touched_lines)
+            matched_here = False
+            for u in units_by_file.get(cf.path, []):
+                if any(u.start_line <= ln <= u.end_line for ln in touched):
+                    matched_here = True
+                    mod_symbol_ids.append(u.id)
+                    modified_symbols.append(
+                        {
+                            "id": u.id,
+                            "path": u.path,
+                            "qualname": u.qualname,
+                            "kind": u.kind,
+                            "start_line": u.start_line,
+                            "end_line": u.end_line,
+                        }
+                    )
+            if not matched_here and cf.status != "removed":
+                modified_symbols.append(
+                    {
+                        "id": f"{cf.path}::<module>",
+                        "path": cf.path,
+                        "qualname": "<module>",
+                        "kind": MODULE,
+                        "start_line": min(touched) if touched else 1,
+                        "end_line": max(touched) if touched else 1,
+                    }
+                )
+
+        # Reverse call-graph traversal from modified symbols
+        impacted_callers: dict[str, dict[str, Any]] = {}
+        mod_set = set(mod_symbol_ids)
+        for sid in mod_symbol_ids:
+            cal = self.call_neighbors(sid, include_tests=True, depth=depth)
+            if cal is None:
+                continue
+            for caller in cal["callers"]:
+                cid = caller["id"]
+                if cid in mod_set:
+                    continue
+                entry = impacted_callers.setdefault(cid, {**caller, "calls_modified": []})
+                if sid not in entry["calls_modified"]:
+                    entry["calls_modified"].append(sid)
+
+        # Reverse import graph
+        impacted_importers: dict[str, list[str]] = defaultdict(list)
+        for p in changed_paths:
+            for importer in view.imported_by_file.get(p, ()):
+                if importer not in changed_set:
+                    impacted_importers[importer].append(p)
+
+        # Likely forgotten co-change files (not in diff yet!)
+        all_paths = self._cached_repo_files(self._languages(), None)
+        existing = set(all_paths)
+        forgotten: dict[str, dict[str, Any]] = {}
+        for p in changed_paths:
+            for partner in git_intel.co_changes(
+                p, limit=8, include_tests=False, existing_paths=existing
+            ):
+                if partner.path in changed_set:
+                    continue
+                prev = forgotten.get(partner.path)
+                if prev is None or partner.score > prev["score"]:
+                    forgotten[partner.path] = {**partner.to_dict(), "co_changed_with": p}
+
+        # Recommended tests (co-change + naming + test callers of modified symbols)
+        rec_tests = git_intel.related_tests(changed_paths, all_paths, limit=limit)
+        rec_map = {t["path"]: t for t in rec_tests}
+        for caller in impacted_callers.values():
+            cp = caller["path"]
+            if universal.is_universal_test_path(cp):
+                reason = f"calls {caller['calls_modified'][0]}"
+                if cp in rec_map:
+                    rec_map[cp]["score"] = round(rec_map[cp]["score"] + 2.5, 3)
+                    if reason not in rec_map[cp]["reasons"]:
+                        rec_map[cp]["reasons"].append(reason)
+                else:
+                    rec_map[cp] = {
+                        "path": cp,
+                        "score": 2.5,
+                        "reasons": [reason],
+                    }
+        for imp_path in impacted_importers:
+            if universal.is_universal_test_path(imp_path):
+                reason = f"imports {impacted_importers[imp_path][0]}"
+                if imp_path in rec_map:
+                    rec_map[imp_path]["score"] = round(rec_map[imp_path]["score"] + 1.5, 3)
+                    if reason not in rec_map[imp_path]["reasons"]:
+                        rec_map[imp_path]["reasons"].append(reason)
+                else:
+                    rec_map[imp_path] = {
+                        "path": imp_path,
+                        "score": 1.5,
+                        "reasons": [reason],
+                    }
+        recommended_tests = sorted(rec_map.values(), key=lambda x: (-x["score"], x["path"]))[:limit]
+
+        return {
+            "ref": ref or "working-tree",
+            "index_ms": round(index_ms, 1),
+            "query_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "changed_files": [
+                {
+                    "path": c.path,
+                    "status": c.status,
+                    "lines_added": len(c.added_lines),
+                    "lines_removed": len(c.removed_lines),
+                }
+                for c in changed
+            ],
+            "modified_symbols": modified_symbols[:limit],
+            "impacted_callers": sorted(
+                impacted_callers.values(),
+                key=lambda x: (-len(x["calls_modified"]), x["path"], x["start_line"]),
+            )[:limit],
+            "impacted_importers": [
+                {"path": p, "imports_modified": sorted(srcs)}
+                for p, srcs in sorted(
+                    impacted_importers.items(), key=lambda kv: (-len(kv[1]), kv[0])
+                )[:limit]
+            ],
+            "likely_forgotten_co_changes": sorted(
+                forgotten.values(), key=lambda x: (-x["score"], x["path"])
+            )[:limit],
+            "recommended_tests": recommended_tests,
+        }
+
+
+_LANG_ALIASES = {
+    "py": multi.PYTHON,
+    "python": multi.PYTHON,
+    "js": multi.JAVASCRIPT,
+    "javascript": multi.JAVASCRIPT,
+    "jsx": multi.JAVASCRIPT,
+    "ts": multi.TYPESCRIPT,
+    "typescript": multi.TYPESCRIPT,
+    "tsx": multi.TSX,
+    "go": multi.GO,
+    "golang": multi.GO,
+    "java": multi.JAVA,
+    "rs": multi.RUST,
+    "rust": multi.RUST,
+    "c": "c",
+    "cpp": "cpp",
+    "c++": "cpp",
+    "cxx": "cpp",
+    "cs": "csharp",
+    "csharp": "csharp",
+    "c#": "csharp",
+    "kt": "kotlin",
+    "kotlin": "kotlin",
+    "swift": "swift",
+    "rb": "ruby",
+    "ruby": "ruby",
+    "php": "php",
+    "scala": "scala",
+    "dart": "dart",
+    "ex": "elixir",
+    "elixir": "elixir",
+    "zig": "zig",
+    "sh": "shell",
+    "bash": "shell",
+    "zsh": "shell",
+    "shell": "shell",
+    "lua": "lua",
+    "r": "r",
+    "pl": "perl",
+    "perl": "perl",
+    "hs": "haskell",
+    "haskell": "haskell",
+    "ml": "ocaml",
+    "ocaml": "ocaml",
+    "sol": "solidity",
+    "solidity": "solidity",
+    "sql": "sql",
+    "tf": "hcl",
+    "terraform": "hcl",
+    "hcl": "hcl",
+    "vue": "vue",
+    "svelte": "svelte",
+    "astro": "astro",
+    "objc": "objc",
+    "groovy": "groovy",
+    "jl": "julia",
+    "julia": "julia",
+    "erl": "erlang",
+    "erlang": "erlang",
+    "clj": "clojure",
+    "clojure": "clojure",
+    "fs": "fsharp",
+    "fsharp": "fsharp",
+    "nim": "nim",
+    "v": "vlang",
+    "fortran": "fortran",
+    "sv": "verilog",
+    "verilog": "verilog",
+    "proto": "proto",
+    "graphql": "graphql",
+    "gql": "graphql",
+    "cr": "crystal",
+    "crystal": "crystal",
+    "gleam": "gleam",
+    "odin": "odin",
+    "mojo": "mojo",
+    "move": "move",
+    "cairo": "cairo",
+    "nix": "nix",
+    "cmake": "cmake",
+    "make": "makefile",
+    "makefile": "makefile",
+    "docker": "dockerfile",
+    "dockerfile": "dockerfile",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedQuery:
+    free_text: str
+    langs: tuple[str, ...] = ()
+    paths: tuple[str, ...] = ()
+    exclude_paths: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()
+    kinds: tuple[str, ...] = ()
+    syms: tuple[str, ...] = ()
+    calls: tuple[str, ...] = ()
+    calledby: tuple[str, ...] = ()
+    imports: tuple[str, ...] = ()
+    tests: str = "no"
+    regex_pattern: str | None = None
+    case_sensitive: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "free_text": self.free_text,
+            "langs": list(self.langs),
+            "paths": list(self.paths),
+            "exclude_paths": list(self.exclude_paths),
+            "files": list(self.files),
+            "kinds": list(self.kinds),
+            "syms": list(self.syms),
+            "calls": list(self.calls),
+            "calledby": list(self.calledby),
+            "imports": list(self.imports),
+            "tests": self.tests,
+            "regex_pattern": self.regex_pattern,
+            "case_sensitive": self.case_sensitive,
+        }
+
+
+def parse_search_query(
+    raw: str, *, default_regex: bool = False, case_sensitive: bool = False
+) -> ParsedQuery:
+    """Parse structured code-search filters (`lang:`, `path:`, `-path:`, `file:`, `kind:`,
+    `sym:`, `calls:`, `calledby:`, `imports:`, `tests:`, `/regex/`) from a query string."""
+    if default_regex:
+        return ParsedQuery(free_text="", regex_pattern=raw, case_sensitive=case_sensitive)
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        tokens = raw.split()
+    langs: list[str] = []
+    paths: list[str] = []
+    exclude_paths: list[str] = []
+    files: list[str] = []
+    kinds: list[str] = []
+    syms: list[str] = []
+    calls: list[str] = []
+    calledby: list[str] = []
+    imports: list[str] = []
+    free: list[str] = []
+    tests = "no"
+    regex_pat: str | None = None
+    cs = case_sensitive
+
+    for tok in tokens:
+        if len(tok) >= 3 and tok.startswith("/") and tok.endswith(("/", "/i")):
+            if tok.endswith("/i"):
+                regex_pat = tok[1:-2]
+                cs = False
+            else:
+                regex_pat = tok[1:-1]
+            continue
+        if ":" in tok and not tok.startswith(":") and "::" not in tok:
+            key, val = tok.split(":", 1)
+            k = key.lower()
+            v = val.strip()
+            if not v:
+                free.append(tok)
+                continue
+            if k in ("lang", "language"):
+                for item in v.lower().split(","):
+                    raw_item = item.strip()
+                    mapped = _LANG_ALIASES.get(raw_item, raw_item if raw_item else None)
+                    if mapped:
+                        langs.append(mapped)
+                        if mapped == multi.TYPESCRIPT and "tsx" not in v.lower():
+                            langs.append(multi.TSX)
+                continue
+            if k == "path":
+                paths.append(v.lower().replace("\\", "/"))
+                continue
+            if k in ("-path", "!path"):
+                exclude_paths.append(v.lower().replace("\\", "/"))
+                continue
+            if k == "file":
+                files.append(v.lower())
+                continue
+            if k == "kind":
+                kinds.extend(x.strip().lower() for x in v.split(",") if x.strip())
+                continue
+            if k in ("sym", "symbol"):
+                syms.append(v.lower())
+                continue
+            if k == "calls":
+                calls.append(v.lower())
+                continue
+            if k in ("calledby", "caller"):
+                calledby.append(v.lower())
+                continue
+            if k in ("imports", "import"):
+                imports.append(v.lower())
+                continue
+            if k in ("tests", "in"):
+                lv = v.lower()
+                if lv in ("yes", "true", "all", "1"):
+                    tests = "yes"
+                elif lv in ("only", "tests"):
+                    tests = "only"
+                elif lv in ("no", "false", "0"):
+                    tests = "no"
+                continue
+        free.append(tok)
+
+    return ParsedQuery(
+        free_text=" ".join(free),
+        langs=tuple(dict.fromkeys(langs)),
+        paths=tuple(paths),
+        exclude_paths=tuple(exclude_paths),
+        files=tuple(files),
+        kinds=tuple(dict.fromkeys(kinds)),
+        syms=tuple(syms),
+        calls=tuple(calls),
+        calledby=tuple(calledby),
+        imports=tuple(imports),
+        tests=tests,
+        regex_pattern=regex_pat,
+        case_sensitive=cs,
+    )
+
+
+def format_context_pack(
+    result: LocateResult,
+    query: str,
+    *,
+    max_functions: int = 5,
+    max_chars: int = 12_000,
+) -> str:
+    """Render a compact, evidence-grounded Markdown context pack for developers or coding agents."""
+    d = result.diagnostics
+    conf = (
+        f"{d.confidence_band.upper()} ({round(d.confidence * 100)}% est. hit@10)"
+        if d.confidence is not None
+        else "UNESTIMATED (short query)"
+    )
+    lines = [
+        "# Allfather Localization Context Pack",
+        "",
+        f"- **Repository:** `{result.root}` ({result.files_indexed:,} files, {result.units_indexed:,} units, stage: `{result.stage}`)",
+        f"- **Confidence:** {conf}",
+        f"- **Guidance:** {d.guidance}",
+        "",
+        "## Query",
+        "",
+        query.strip()[:1500],
+        "",
+        "## Top Candidate Functions",
+        "",
+    ]
+    used = sum(len(line) + 1 for line in lines)
+    for i, hit in enumerate(result.hits[:max_functions], start=1):
+        why_str = ", ".join(f"{lbl} ({val:+.2f})" for lbl, val in hit.why[:3])
+        reasons_str = ", ".join(hit.reasons) if hit.reasons else "lexical/semantic match"
+        header = [
+            f"### {i}. `{hit.qualname}` — `{hit.path}:{hit.start_line}-{hit.end_line}`",
+            f"- **Signals:** {reasons_str}" + (f" | **Why:** {why_str}" if why_str else ""),
+        ]
+        if hit.callers:
+            header.append(f"- **Callers:** {', '.join(f'`{c}`' for c in hit.callers[:4])}")
+        if hit.callees:
+            header.append(f"- **Callees:** {', '.join(f'`{c}`' for c in hit.callees[:4])}")
+        block = "\n".join(header) + "\n"
+        if hit.text:
+            snippet = hit.text
+            budget = max_chars - used - len(block) - 32
+            if budget > 120:
+                if len(snippet) > budget:
+                    snippet = snippet[:budget] + "\n# ... truncated ..."
+                lang = universal.detect_language(hit.path, allow_tier3=True) or ""
+                block += f"\n```{lang}\n{snippet}\n```\n"
+        block += "\n"
+        if used + len(block) > max_chars and i > 1:
+            break
+        lines.append(block.rstrip("\n"))
+        used += len(block)
+    if result.files:
+        lines.append("## Top Candidate Files")
+        lines.append("")
+        for i, fh in enumerate(result.files[:5], start=1):
+            fns = ", ".join(f"`{fn}`" for fn in fh.functions[:3])
+            lines.append(f"{i}. `{fh.path}`" + (f" — {fns}" if fns else ""))
+    if result.co_changes:
+        lines.append("")
+        lines.append("## Frequently Co-Changed Files (Git History)")
+        lines.append("")
+        lines.extend(
+            f"- `{c['path']}` (co-changed {c['shared_commits']}x with `{c['with']}`, "
+            f"conf {round(c['confidence'] * 100)}%)"
+            for c in result.co_changes[:4]
+        )
+    if result.related_tests:
+        lines.append("")
+        lines.append("## Related Tests to Run")
+        lines.append("")
+        lines.extend(
+            f"- `{t['path']}` ({'; '.join(t['reasons'])})" for t in result.related_tests[:4]
+        )
+    return "\n".join(lines).strip() + "\n"

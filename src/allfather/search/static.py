@@ -90,3 +90,79 @@ def export_browser_model(enc: StaticEncoder, path) -> int:
     blob += enc.scales.astype("<f4").tobytes() + enc.q.tobytes()
     Path(path).write_bytes(blob)
     return len(blob)
+
+
+class LocalStaticModel:
+    """Offline loader for `static-model.bin` (identical math to `web/src/engine/static.ts`).
+
+    Requires no Hugging Face download or PyTorch, so local CLI, MCP and Action runs can compute
+    exact browser-parity static embeddings on CPU in milliseconds.
+    """
+
+    def __init__(self, path) -> None:
+        import json
+        import struct
+        from pathlib import Path
+
+        from tokenizers import Tokenizer
+        from tokenizers.models import WordPiece
+        from tokenizers.normalizers import BertNormalizer
+        from tokenizers.pre_tokenizers import BertPreTokenizer
+
+        raw = Path(path).read_bytes()
+        header_len = struct.unpack_from("<I", raw, 0)[0]
+        header = json.loads(raw[4 : 4 + header_len].decode("utf-8"))
+        at = 4 + header_len
+        at += (4 - (at % 4)) % 4
+
+        vocab_list: list[str] = header["vocab"]
+        n = len(vocab_list)
+        self.dim = int(header["dim"])
+        self.max_tokens = int(header["maxTokens"])
+        self.unk = int(header["unk"])
+        self.pad = int(header.get("pad", -1))
+
+        scales = np.frombuffer(raw, dtype="<f4", count=n, offset=at)
+        q = np.frombuffer(raw, dtype=np.int8, count=n * self.dim, offset=at + 4 * n).reshape(
+            n, self.dim
+        )
+        self.table = q.astype(np.float32) * scales[:, None]
+
+        vocab = {tok: idx for idx, tok in enumerate(vocab_list)}
+        tok = Tokenizer(WordPiece(vocab, unk_token="[UNK]"))
+        tok.normalizer = BertNormalizer(
+            clean_text=True, handle_chinese_chars=True, strip_accents=True, lowercase=True
+        )
+        tok.pre_tokenizer = BertPreTokenizer()
+        tok.enable_truncation(self.max_tokens)
+        tok.no_padding()
+        self.tokenizer = tok
+
+    def encode(self, texts: Sequence[str]) -> np.ndarray:
+        if not texts:
+            return np.zeros((0, self.dim), np.float32)
+        out = np.zeros((len(texts), self.dim), np.float32)
+        unk = self.unk
+        table = self.table
+        encoded = self.tokenizer.encode_batch(list(texts), add_special_tokens=False)
+        flat_ids: list[int] = []
+        offsets: list[int] = []
+        counts: list[int] = []
+        nonempty_rows: list[int] = []
+        for i, enc in enumerate(encoded):
+            ids = [t for t in enc.ids if t != unk]
+            if ids:
+                offsets.append(len(flat_ids))
+                counts.append(len(ids))
+                nonempty_rows.append(i)
+                flat_ids.extend(ids)
+        if not nonempty_rows:
+            return out
+        idx = np.asarray(flat_ids, dtype=np.int32)
+        gathered = table[idx]
+        sums = np.add.reduceat(gathered, np.asarray(offsets, dtype=np.int64), axis=0)
+        means = sums / np.asarray(counts, dtype=np.float32)[:, None]
+        norms = np.linalg.norm(means, axis=1, keepdims=True)
+        norms[norms == 0.0] = 1.0
+        out[np.asarray(nonempty_rows, dtype=np.int64)] = means / norms
+        return out

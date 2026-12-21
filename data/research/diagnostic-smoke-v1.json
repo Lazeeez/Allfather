@@ -1,0 +1,12 @@
+{
+  "schema": "diagnostic-smoke-cases-v1",
+  "scope": "Synthetic execution and training checks only. Both groups share one program template; no real-project generalization claim.",
+  "cases": [
+    {"id": "fit-a", "group": "synthetic/setting", "split": "train", "fault": "loader", "old": "light", "new": "dark"},
+    {"id": "fit-b", "group": "synthetic/setting", "split": "train", "fault": "adapter", "old": "light", "new": "dark"},
+    {"id": "fit-c", "group": "synthetic/setting", "split": "train", "fault": "cache", "old": "light", "new": "dark"},
+    {"id": "check-a", "group": "synthetic/locale", "split": "check", "fault": "loader", "old": "en", "new": "fr"},
+    {"id": "check-b", "group": "synthetic/locale", "split": "check", "fault": "adapter", "old": "en", "new": "fr"},
+    {"id": "check-c", "group": "synthetic/locale", "split": "check", "fault": "cache", "old": "en", "new": "fr"}
+  ]
+}
