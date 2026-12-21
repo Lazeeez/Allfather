@@ -990,6 +990,86 @@ def _extract_toplevel_symbols(
     return symbols
 
 
+def _extract_symbols_from_lines(
+    lines: list[str], clean: list[str], path: str, lang: str
+) -> list[Symbol]:
+    if not lines:
+        return []
+    if lang in ("vue", "svelte", "astro"):
+        _, masked = _extract_sfc_script(lines)
+        sfc_clean = strip_comments_and_strings(masked, "javascript")
+        syms = _extract_brace_symbols(masked, sfc_clean, path, "javascript")
+        return syms if syms else _fallback_blocks(lines, path)
+    if language_tier(path) == 3:
+        return _fallback_blocks(lines, path)
+    if lang in _END_BLOCK_LANGS:
+        syms = _extract_end_block_symbols(lines, clean, path, lang)
+    elif lang in _INDENT_OR_TOP_LANGS:
+        syms = _extract_toplevel_symbols(lines, clean, path, lang)
+    else:
+        syms = _extract_brace_symbols(lines, clean, path, lang)
+    return syms if syms else _fallback_blocks(lines, path)
+
+
+def _call_sites_from_clean(lines: list[str], clean: list[str], lang: str) -> list[tuple[str, int]]:
+    out: list[tuple[str, int]] = []
+    for i, ln in enumerate(clean, start=1):
+        decl = _detect_decl(ln, lines[i - 1], lang)
+        decl_short = decl[0].rsplit(".", 1)[-1] if decl is not None else None
+        for m in _CALL_TOKEN_RE.finditer(ln):
+            name = m.group(1)
+            if len(name) > 1 and name.lower() not in _C_STYLE_KEYWORDS and name != decl_short:
+                out.append((name, i))
+    return out
+
+
+def _imports_from_lines(lines: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for ln in lines:
+        for pat in _IMPORT_PATTERNS:
+            m = pat.match(ln)
+            if m:
+                spec = m.group(1).strip().strip("\"'")
+                if spec and spec not in seen:
+                    seen.add(spec)
+                    out.append(spec)
+                break
+    return out
+
+
+def _references_from_clean(
+    clean: list[str], calls: set[tuple[str, int]]
+) -> list[tuple[str, int, str]]:
+    out: list[tuple[str, int, str]] = []
+    for i, ln in enumerate(clean, start=1):
+        for m in _IDENT_TOKEN_RE.finditer(ln):
+            name = m.group(1)
+            if len(name) <= 1 or name.lower() in _C_STYLE_KEYWORDS:
+                continue
+            kind = "call" if (name, i) in calls else "reference"
+            out.append((name, i, kind))
+    return out
+
+
+def analyze_universal(
+    source: bytes, path: str, lang: str | None = None
+) -> tuple[list[Symbol], list[tuple[str, int]], list[str], list[tuple[str, int, str]]]:
+    """Single-pass Tier-2/3 analysis: decode & strip comments/strings once for symbols, calls, imports, refs."""
+    lang = lang or detect_language(path, allow_tier3=True)
+    if lang is None:
+        return [], [], [], []
+    lines = source.decode("utf-8", "replace").splitlines()
+    if not lines:
+        return [], [], [], []
+    clean = strip_comments_and_strings(lines, lang)
+    syms = _extract_symbols_from_lines(lines, clean, path, lang)
+    sites = _call_sites_from_clean(lines, clean, lang)
+    imports = _imports_from_lines(lines)
+    refs = _references_from_clean(clean, set(sites))
+    return syms, sites, imports, refs
+
+
 def extract_universal_symbols(source: bytes, path: str, lang: str | None = None) -> list[Symbol]:
     """Extract symbols for ANY Tier-2 or Tier-3 language (falls back to clean structural blocks)."""
     lang = lang or detect_language(path, allow_tier3=True)
@@ -997,29 +1077,15 @@ def extract_universal_symbols(source: bytes, path: str, lang: str | None = None)
         return []
     if tier1.language_of(path) is not None:
         return tier1.extract_symbols(source, path)
-    text = source.decode("utf-8", "replace")
-    lines = text.splitlines()
+    lines = source.decode("utf-8", "replace").splitlines()
     if not lines:
         return []
-
-    if lang in ("vue", "svelte", "astro"):
-        _, masked = _extract_sfc_script(lines)
-        clean = strip_comments_and_strings(masked, "javascript")
-        syms = _extract_brace_symbols(masked, clean, path, "javascript")
-        return syms if syms else _fallback_blocks(lines, path)
-
-    if language_tier(path) == 3:
-        return _fallback_blocks(lines, path)
-
-    clean = strip_comments_and_strings(lines, lang)
-    if lang in _END_BLOCK_LANGS:
-        syms = _extract_end_block_symbols(lines, clean, path, lang)
-    elif lang in _INDENT_OR_TOP_LANGS:
-        syms = _extract_toplevel_symbols(lines, clean, path, lang)
-    else:
-        syms = _extract_brace_symbols(lines, clean, path, lang)
-
-    return syms if syms else _fallback_blocks(lines, path)
+    clean = (
+        []
+        if lang in ("vue", "svelte", "astro") or language_tier(path) == 3
+        else strip_comments_and_strings(lines, lang)
+    )
+    return _extract_symbols_from_lines(lines, clean, path, lang)
 
 
 _CALL_TOKEN_RE = re.compile(r"(?:^|[^\w$])([A-Za-z_][A-Za-z0-9_]*)\s*\(")
@@ -1045,15 +1111,7 @@ def universal_call_sites(
         return []
     lines = source.decode("utf-8", "replace").splitlines()
     clean = strip_comments_and_strings(lines, lang)
-    out: list[tuple[str, int]] = []
-    for i, ln in enumerate(clean, start=1):
-        decl = _detect_decl(ln, lines[i - 1], lang)
-        decl_short = decl[0].rsplit(".", 1)[-1] if decl is not None else None
-        for m in _CALL_TOKEN_RE.finditer(ln):
-            name = m.group(1)
-            if len(name) > 1 and name.lower() not in _C_STYLE_KEYWORDS and name != decl_short:
-                out.append((name, i))
-    return out
+    return _call_sites_from_clean(lines, clean, lang)
 
 
 def universal_imports(source: bytes, path: str, lang: str | None = None) -> list[str]:
@@ -1061,19 +1119,7 @@ def universal_imports(source: bytes, path: str, lang: str | None = None) -> list
     lang = lang or detect_language(path, allow_tier3=True)
     if lang is None:
         return []
-    lines = source.decode("utf-8", "replace").splitlines()
-    out: list[str] = []
-    seen: set[str] = set()
-    for ln in lines:
-        for pat in _IMPORT_PATTERNS:
-            m = pat.match(ln)
-            if m:
-                spec = m.group(1).strip().strip("\"'")
-                if spec and spec not in seen:
-                    seen.add(spec)
-                    out.append(spec)
-                break
-    return out
+    return _imports_from_lines(source.decode("utf-8", "replace").splitlines())
 
 
 def universal_references(
@@ -1085,16 +1131,8 @@ def universal_references(
         return []
     lines = source.decode("utf-8", "replace").splitlines()
     clean = strip_comments_and_strings(lines, lang)
-    calls = set(universal_call_sites(source, path, lang))
-    out: list[tuple[str, int, str]] = []
-    for i, ln in enumerate(clean, start=1):
-        for m in _IDENT_TOKEN_RE.finditer(ln):
-            name = m.group(1)
-            if len(name) <= 1 or name.lower() in _C_STYLE_KEYWORDS:
-                continue
-            kind = "call" if (name, i) in calls else "reference"
-            out.append((name, i, kind))
-    return out
+    calls = set(_call_sites_from_clean(lines, clean, lang))
+    return _references_from_clean(clean, calls)
 
 
 _CPP_GDB_FRAME = re.compile(
@@ -1148,8 +1186,7 @@ def extract_universal_mentions(text: str) -> tuple[list[tuple[str, str]], list[s
         frames.append((_clean_frame_path(p), _short_fn(fn)))
     for p, fn in reversed(_PHP_STACK_FRAME.findall(text)):
         frames.append((_clean_frame_path(p), _short_fn(fn)))
-    for p in _PHP_LINE_ERR.findall(text):
-        frames.append((_clean_frame_path(p), ""))
+    frames.extend((_clean_frame_path(p), "") for p in _PHP_LINE_ERR.findall(text))
     seen_frame_paths = {fp for fp, _ in frames}
     for p, _ in _GENERIC_PATH_LINE.findall(text):
         cp = _clean_frame_path(p)

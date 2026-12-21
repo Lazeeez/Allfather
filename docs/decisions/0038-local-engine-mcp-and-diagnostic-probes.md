@@ -78,3 +78,26 @@ Unify the developer product and both research tracks around one offline, increme
   research artifacts remain untouched.
 - Both research directions now have runnable local contracts, unit tests, and paired evaluation
   metrics ready before spending any PACE GPU hours.
+
+## Addendum (2026-12-21): Universal Languages, Git Intelligence, Diff Impact, and Browser Power Features
+
+Following initial ADR 0038 implementation, the local engine, MCP server, CLI, and browser app were
+expanded to cover every programming language and end-to-end daily code-search workflows:
+
+- **3-Tier Universal Language Engine** (`src/allfather/parsing/universal.py`, `web/src/engine/universal.ts`):
+  Tier 1 keeps exact Tree-sitter ASTs (7 grammars); Tier 2 adds zero-dependency comment/string-stripped
+  structural parsing, call/import edges, comment-immune references, and universal tracebacks (C/C++ GDB,
+  C#/.NET, Ruby, PHP) for 45+ languages; Tier 3 chunks any remaining non-binary text/code files into
+  clean structural blocks, with an explicit uncalibrated-confidence guard when top hits are Tier 2/3.
+  Verified for chunk-level Python↔TypeScript parity under Node 24 (`tests/js/universal_chunk.mjs`).
+- **Git Co-Change Intelligence, Dual-Mode Search, Diff Impact, Local Reranker & Watcher:**
+  Added `src/allfather/git_intel.py`, expanded the CLI (`query`, `refs`, `cochange`, `impact`,
+  `--rerank`, `--watch`) and MCP server to 9 tools (`locate_bug`, `search_code`, `inspect_symbol`,
+  `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, `repo_status`),
+  plus optional native OS filesystem watching (`watchfiles`) with polling fallback and a zero-dependency
+  VS Code / Cursor extension (`extensions/vscode/`).
+- **Browser Power Features:** Added structured filters (`lang:`, `path:`, `sym:`, `/regex/`), client
+  call-graph navigation chips and RepoMap call-link overlays, client-only private GitHub PAT support
+  (direct to `api.github.com`, no proxy/cache/analytics/GPU), File System Access API (`showDirectoryPicker`)
+  with one-click folder refresh and IndexedDB caching, and inline client-side diagnostic probes in
+  `Investigation.tsx` preserving the clean `allfather-investigation-v1` export schema.

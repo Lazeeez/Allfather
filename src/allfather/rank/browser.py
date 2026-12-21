@@ -35,7 +35,7 @@ SEMANTIC = [
     "file_sem_gap", "file_sem_logrank",
 ]  # fmt: skip
 
-POOL = dict(bm25=100, title=20, code=20, files=5, sem=50, title_sem=20)
+POOL = {"bm25": 100, "title": 20, "code": 20, "files": 5, "sem": 50, "title_sem": 20}
 
 
 def semantic_columns(fn, sem: np.ndarray, title_sem: np.ndarray, rows: np.ndarray) -> np.ndarray:
@@ -277,7 +277,7 @@ FILE_FEATURES = [
     # shape
     "units_in_file", "path_depth", "is_init_file",
 ]  # fmt: skip
-FILE_POOL = dict(lex=20, sem=20)
+FILE_POOL = {"lex": 20, "sem": 20}
 
 
 def file_features(

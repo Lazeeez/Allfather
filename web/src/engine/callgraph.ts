@@ -29,8 +29,10 @@ export interface CallGraph {
 export function buildCallGraph(units: readonly Unit[]): CallGraph {
   const byShort = new Map<string, number[]>();
   const idToIdx = new Map<string, number>();
+  const families = new Array<string>(units.length);
   for (let i = 0; i < units.length; i++) {
     idToIdx.set(units[i].id, i);
+    families[i] = langFamily(units[i].path);
     const q = units[i].qualname;
     const short = q.slice(q.lastIndexOf(".") + 1);
     if (short.length <= 2) continue;
@@ -48,6 +50,7 @@ export function buildCallGraph(units: readonly Unit[]): CallGraph {
 
   for (let caller = 0; caller < units.length; caller++) {
     const u = units[caller];
+    const callerFamily = families[caller];
     const seenCallee = new Set<number>();
     const seenName = new Set<string>();
     const body = u.text;
@@ -61,8 +64,7 @@ export function buildCallGraph(units: readonly Unit[]): CallGraph {
       seenName.add(name);
       const cands = byShort.get(name);
       if (!cands || cands.length > MAX_CANDIDATES) continue;
-      const callerFamily = langFamily(u.path);
-      const nonSelf = cands.filter((c) => c !== caller && langFamily(units[c].path) === callerFamily);
+      const nonSelf = cands.filter((c) => c !== caller && families[c] === callerFamily);
       if (!nonSelf.length) continue;
       const local = nonSelf.filter((c) => units[c].path === u.path);
       const kept = local.length ? local : nonSelf;

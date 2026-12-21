@@ -156,18 +156,18 @@ def ranking_metrics(
     return {k: round(v / len(data.group), 4) for k, v in out.items()}
 
 
-LGBM_PARAMS = dict(
-    objective="lambdarank",
-    learning_rate=0.03,
-    num_leaves=15,
-    min_child_samples=40,
-    colsample_bytree=0.8,
-    subsample=0.8,
-    subsample_freq=1,
-    reg_lambda=1.0,
-    lambdarank_truncation_level=20,
-    verbose=-1,
-)
+LGBM_PARAMS = {
+    "objective": "lambdarank",
+    "learning_rate": 0.03,
+    "num_leaves": 15,
+    "min_child_samples": 40,
+    "colsample_bytree": 0.8,
+    "subsample": 0.8,
+    "subsample_freq": 1,
+    "reg_lambda": 1.0,
+    "lambdarank_truncation_level": 20,
+    "verbose": -1,
+}
 
 
 def project_folds(qids: Sequence[str], folds: int) -> list[tuple[np.ndarray, np.ndarray]]:

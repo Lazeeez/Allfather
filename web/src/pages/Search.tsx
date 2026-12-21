@@ -553,6 +553,27 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
 
   const LOCAL_SKIP_DIR = /(^|\/)(\.git|node_modules|\.?venv\d*|virtualenv|dist|build|out|target|__pycache__|\.cache|coverage|vendor)(\/|$)/i;
 
+  const readLocalCandidates = async (candidates: { file: File; path: string }[]): Promise<LocalFileEntry[]> => {
+    const entries: LocalFileEntry[] = [];
+    const batch = candidates.slice(0, 6000);
+    for (let i = 0; i < batch.length; i += 32) {
+      const slice = batch.slice(i, i + 32);
+      const read = await Promise.all(
+        slice.map(async (c) => {
+          try {
+            const text = await c.file.text();
+            return text.includes("\0") ? null : { path: c.path, text, size: c.file.size };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      for (const item of read) if (item) entries.push(item);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    return entries;
+  };
+
   const loadDirectoryHandle = async (handle: unknown, tests = includeTests) => {
     type FsEntry = { kind: "file" | "directory"; name: string; getFile?: () => Promise<File>; values?: () => AsyncIterable<FsEntry> };
     const root = handle as FsEntry;
@@ -575,22 +596,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
       }
     };
     await walk(root, "");
-    const entries: LocalFileEntry[] = [];
-    for (let i = 0; i < candidates.length; i += 32) {
-      const slice = candidates.slice(i, i + 32);
-      const read = await Promise.all(
-        slice.map(async (c) => {
-          try {
-            const text = await c.file.text();
-            return text.includes("\0") ? null : { path: c.path, text, size: c.file.size };
-          } catch {
-            return null;
-          }
-        }),
-      );
-      for (const item of read) if (item) entries.push(item);
-      await new Promise((r) => setTimeout(r, 0));
-    }
+    const entries = await readLocalCandidates(candidates);
     const folderName = root.name || "workspace";
     localCache.current = { name: folderName, files: entries };
     setIssues(null);
@@ -621,7 +627,6 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     setHasDirHandle(false);
     const firstRel = (fileList[0] as File & { webkitRelativePath?: string }).webkitRelativePath || fileList[0].name;
     const folderName = firstRel.includes("/") ? firstRel.split("/")[0] : "workspace";
-    const entries: LocalFileEntry[] = [];
     const candidates: { file: File; path: string }[] = [];
     for (let i = 0; i < fileList.length; i++) {
       const f = fileList[i];
@@ -630,22 +635,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
       if (!rel || LOCAL_SKIP_DIR.test(rel) || f.size > 1_000_000 || detectAnyLanguage(rel, true) === null) continue;
       candidates.push({ file: f, path: rel });
     }
-    const batch = candidates.slice(0, 6000);
-    for (let i = 0; i < batch.length; i += 32) {
-      const slice = batch.slice(i, i + 32);
-      const read = await Promise.all(
-        slice.map(async (c) => {
-          try {
-            const text = await c.file.text();
-            return text.includes("\0") ? null : { path: c.path, text, size: c.file.size };
-          } catch {
-            return null;
-          }
-        }),
-      );
-      for (const item of read) if (item) entries.push(item);
-      await new Promise((r) => setTimeout(r, 0));
-    }
+    const entries = await readLocalCandidates(candidates);
     localCache.current = { name: folderName, files: entries };
     setIssues(null);
     setRepoInput(`local/${folderName}`);

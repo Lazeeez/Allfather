@@ -408,15 +408,22 @@ def _parse_local_file(root: Path, rel: str, st: os.stat_result) -> _ParsedFile |
     sha = hashlib.blake2b(raw, digest_size=16).digest()
     t1 = multi.language_of(rel)
     try:
-        chunks: list[Chunk] = chunk_file(raw, rel)
         if t1 is not None:
             tree = multi.parse(raw, t1)
+            chunks: list[Chunk] = chunk_file(raw, rel, tree=tree)
             imports = tuple(multi.extract_imports(tree, t1))
             refs = tuple(multi.symbol_references(tree, t1))
         else:
             u_lang = universal.detect_language(rel, allow_tier3=True)
-            imports = tuple(universal.universal_imports(raw, rel, u_lang)) if u_lang else ()
-            refs = tuple(universal.universal_references(raw, rel, u_lang)) if u_lang else ()
+            if u_lang is not None:
+                syms, sites, u_imports, u_refs = universal.analyze_universal(raw, rel, u_lang)
+                chunks = chunk_file(raw, rel, precomputed=(syms, sites))
+                imports = tuple(u_imports)
+                refs = tuple(u_refs)
+            else:
+                chunks = chunk_file(raw, rel)
+                imports = ()
+                refs = ()
     except Exception:
         return None
     units: list[LocalUnit] = []
@@ -2277,7 +2284,7 @@ def parse_search_query(
     cs = case_sensitive
 
     for tok in tokens:
-        if len(tok) >= 3 and tok.startswith("/") and (tok.endswith("/") or tok.endswith("/i")):
+        if len(tok) >= 3 and tok.startswith("/") and tok.endswith(("/", "/i")):
             if tok.endswith("/i"):
                 regex_pat = tok[1:-2]
                 cs = False
@@ -2416,15 +2423,16 @@ def format_context_pack(
         lines.append("")
         lines.append("## Frequently Co-Changed Files (Git History)")
         lines.append("")
-        for c in result.co_changes[:4]:
-            lines.append(
-                f"- `{c['path']}` (co-changed {c['shared_commits']}x with `{c['with']}`, "
-                f"conf {round(c['confidence'] * 100)}%)"
-            )
+        lines.extend(
+            f"- `{c['path']}` (co-changed {c['shared_commits']}x with `{c['with']}`, "
+            f"conf {round(c['confidence'] * 100)}%)"
+            for c in result.co_changes[:4]
+        )
     if result.related_tests:
         lines.append("")
         lines.append("## Related Tests to Run")
         lines.append("")
-        for t in result.related_tests[:4]:
-            lines.append(f"- `{t['path']}` ({'; '.join(t['reasons'])})")
+        lines.extend(
+            f"- `{t['path']}` ({'; '.join(t['reasons'])})" for t in result.related_tests[:4]
+        )
     return "\n".join(lines).strip() + "\n"

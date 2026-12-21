@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from allfather.parsing import symbols as multi
 from allfather.parsing import universal
-from allfather.parsing.python_symbols import call_sites, extract_symbols, parse
+from allfather.parsing.python_symbols import Symbol, call_sites, extract_symbols, parse
 
 MODULE = "module"
 
@@ -24,7 +25,13 @@ class Chunk:
         return f"{path}::{self.qualname}" if self.qualname else path
 
 
-def chunk_file(source: bytes, path: str) -> list[Chunk]:
+def chunk_file(
+    source: bytes,
+    path: str,
+    *,
+    tree: Any = None,
+    precomputed: tuple[list[Symbol], list[tuple[str, int]]] | None = None,
+) -> list[Chunk]:
     """Split a file into retrieval units across all programming languages.
 
     Tier 1 (Python, JS, TS, TSX, Go, Java, Rust): Tree-sitter AST units + C-side call sites.
@@ -32,24 +39,26 @@ def chunk_file(source: bytes, path: str) -> list[Chunk]:
     Each non-nested unit owns only the lines no inner unit claims; unclaimed non-blank lines
     form a module chunk used for file-level and module-level search.
     """
-    t1 = multi.language_of(path)
-    if t1 == multi.PYTHON or (t1 is None and not path):
-        tree = parse(source)
-        found = extract_symbols(source, path, tree)
-        sites = call_sites(tree)
-    elif t1 is not None:
-        tree = multi.parse(source, t1)
-        found = multi.extract_symbols(source, path, tree)
-        sites = multi.call_sites(tree, t1)
+    if precomputed is not None:
+        found, sites = precomputed
     else:
-        u_lang = universal.detect_language(path, allow_tier3=True)
-        if u_lang is not None:
-            found = universal.extract_universal_symbols(source, path, u_lang)
-            sites = universal.universal_call_sites(source, path, u_lang)
+        t1 = multi.language_of(path)
+        if t1 == multi.PYTHON or (t1 is None and not path):
+            parsed = tree if tree is not None else parse(source)
+            found = extract_symbols(source, path, parsed)
+            sites = call_sites(parsed)
+        elif t1 is not None:
+            parsed = tree if tree is not None else multi.parse(source, t1)
+            found = multi.extract_symbols(source, path, parsed)
+            sites = multi.call_sites(parsed, t1)
         else:
-            tree = parse(source)
-            found = extract_symbols(source, path, tree)
-            sites = call_sites(tree)
+            u_lang = universal.detect_language(path, allow_tier3=True)
+            if u_lang is not None:
+                found, sites, _, _ = universal.analyze_universal(source, path, u_lang)
+            else:
+                parsed = tree if tree is not None else parse(source)
+                found = extract_symbols(source, path, parsed)
+                sites = call_sites(parsed)
     lines = source.decode("utf-8", "replace").splitlines()
     units = [s for s in found if not s.nested]
     owner = [-1] * (len(lines) + 2)

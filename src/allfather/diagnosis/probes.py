@@ -213,9 +213,7 @@ def _find_python_node(tree: ast.AST, symbol: str) -> ast.AST | None:
             elif isinstance(child, (ast.Assign, ast.AnnAssign)):
                 names: list[str] = []
                 if isinstance(child, ast.Assign):
-                    for t in child.targets:
-                        if isinstance(t, ast.Name):
-                            names.append(t.id)
+                    names.extend(t.id for t in child.targets if isinstance(t, ast.Name))
                 elif isinstance(child.target, ast.Name):
                     names.append(child.target.id)
                 if any(n == target_parts[-1] for n in names) and len(target_parts) == 1:
@@ -237,9 +235,11 @@ def _extract_source_regexes(source: str, filter_regex: str, symbol: str | None) 
                 if 1 <= len(val) <= MAX_PATTERN_CHARS and compiled_filter.search(val):
                     found.append(val)
     except SyntaxError:
-        for m in re.finditer(r"""(?:r)?['"]([^'"\n]{1,300})['"]""", source):
-            if compiled_filter.search(m.group(1)):
-                found.append(m.group(1))
+        found.extend(
+            m.group(1)
+            for m in re.finditer(r"""(?:r)?['"]([^'"\n]{1,300})['"]""", source)
+            if compiled_filter.search(m.group(1))
+        )
     return list(dict.fromkeys(found))
 
 
@@ -356,10 +356,11 @@ def _ts_non_python_ast_symbol(
             "lines": sorted(set(hits))[:20],
         }
     if check == "decorator" and target:
-        decs: list[str] = []
-        for n in _ts_nodes_in_span(tree, max(1, match.start_line - 5), match.end_line):
-            if n.type in _TS_DECORATOR_TYPES and n.text:
-                decs.append(n.text.decode("utf-8", "replace"))
+        decs = [
+            n.text.decode("utf-8", "replace")
+            for n in _ts_nodes_in_span(tree, max(1, match.start_line - 5), match.end_line)
+            if n.type in _TS_DECORATOR_TYPES and n.text
+        ]
         matched = [d for d in decs if target in d]
         return ("found" if matched else "absent"), {
             "symbol": match.qualname,
@@ -773,11 +774,12 @@ def validate_two_stage_proposal(
             {**spec.to_dict(), "predictions": dict(preds), "sha256": spec.digest()}
         )
 
-    indistinguishable: list[tuple[str, str]] = []
-    for i, h1 in enumerate(hyp_ids):
-        for h2 in hyp_ids[i + 1 :]:
-            if all(a.expected[h1] == a.expected[h2] for a in actions):
-                indistinguishable.append((h1, h2))
+    indistinguishable = [
+        (h1, h2)
+        for i, h1 in enumerate(hyp_ids)
+        for h2 in hyp_ids[i + 1 :]
+        if all(a.expected[h1] == a.expected[h2] for a in actions)
+    ]
 
     prior = {hid: 1.0 / len(hyp_ids) for hid in hyp_ids}
     state = State(

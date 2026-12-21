@@ -505,8 +505,15 @@ Per issue, with gold set *G* and ranked list *R*:
 ```
 src/allfather/
   repos.py                    blobless mirrors, batch blob reader, bulk missing-blob fetch
-  parsing/python_symbols.py   Tree-sitter symbols (qualified names, spans, nesting), call sites
-  index/chunker.py            file -> retrieval-unit chunks with their outgoing calls
+  local.py                    offline incremental local engine, dual-mode search, diff impact, reranker & watcher
+  mcp.py                      zero-dependency 9-tool stdio MCP server
+  git_intel.py                local Git co-change partners, companion test discovery, working-tree/ref diffs
+  cli.py                      CLI entry point (locate, query, refs, cochange, impact, inspect, probe, mcp, eval)
+  parsing/python_symbols.py   Tree-sitter Python symbols (qualified names, spans, nesting), call sites
+  parsing/symbols.py          6-language Tree-sitter symbols, call sites, imports, and comment-immune references
+  parsing/universal.py        3-tier universal parser (45+ Tier-2 languages + Tier-3 fallback + universal tracebacks)
+  diagnosis/probes.py         read-only deterministic diagnostic probe DSL (AST, call-site, branch-guard, regex)
+  index/chunker.py            single-pass file -> retrieval-unit chunks with outgoing calls across all languages
   index/snapshot.py           content-addressed snapshot indexer, process pool, call graph
   index/store.py              SQLite analysis cache keyed by blob id + source-code fingerprint
   search/tokenize.py          naive vs identifier-aware tokenizers
@@ -514,12 +521,13 @@ src/allfather/
   search/graph.py             one-hop call-graph expansion
   search/dense.py             embedding store, length-bucketed encoder, exact search, fusion
   search/dense_train.py       embedding-model fine-tuning on bug reports (tried, not adopted)
-  search/static.py            Model2Vec static encoder and its int8 export for the browser
+  search/static.py            Model2Vec static encoder, CPU LocalStaticModel, and int8 browser export
   search/retriever.py         Query, Retriever protocol, BM25Retriever, HybridRetriever
   eval/dataset.py             SWE-bench and SWE-rebench loaders
   eval/goldpatch.py           unified diff -> removed lines + indented insertion points
   eval/ground_truth.py        diff + symbols -> gold files/functions per issue
   eval/metrics.py             recall/hit/all@k, MRR, bootstrap CIs, paired randomization test, Holm
+  eval/anchoring.py           paired retrieval-anchoring and confidence-stratified agent metrics
   eval/runner.py              eval loop, baselines, retriever registry
   eval/tune.py                dev-set grid search (expansion, fusion) reusing one pass of scores
   eval/provenance.py          git commit, versions and model hashes recorded with every result
@@ -532,7 +540,9 @@ src/allfather/
   rank/ce_train.py            LoRA fine-tuning with a listwise loss over hard negatives
   rank/ce_tune.py             reranker depth and blend weights on held-out training issues
   rank/browser.py             the website's ranker features, pools and tree predictions
-scripts/                      browser ranker training and export, site data, examples, preview image
+extensions/vscode/            zero-dependency VS Code & Cursor extension wrapping the MCP server and CLI
+scripts/                      browser ranker training and export, site data, wheel asset staging, preview image
+  build_wheel_assets.py       stages offline model assets for self-contained PyPI / uvx wheel builds
   fresh_set.py                fresh-2026: mining, vetting and sealing post-cutoff bugs
   frontier.py                 runs every compared system (Codex, Claude Code, Gemini, vLLM, SweRank)
   open_agent.py               the read-only agent harness for open-weight models
@@ -542,7 +552,7 @@ scripts/                      browser ranker training and export, site data, exa
 cluster/                      Slurm jobs for PACE: reranker training, vLLM models, SweRank
 deploy/                       Cloudflare Worker config and the Modal GPU reranker
 docs/paper/                   the paper draft (LaTeX)
-web/                          the website: engine/ (port of the Python engine), worker/, pages/
+web/                          the website: engine/ (universal TS port, callgraph, filters), worker/, pages/, e2e/
 proxy/                        Cloudflare Worker relay for repository archives
 tests/                        pytest, including Python/TypeScript parity (tests/js/)
 data/                         committed ground truth and the SWE-rebench project sample
@@ -589,6 +599,7 @@ docs/decisions/               why things are the way they are
 35. [Allfather on the Long Code Arena bug-localization leaderboard](docs/decisions/0035-long-code-arena.md)
 36. [A GPU reranker that reads the whole bug report (tested, not adopted)](docs/decisions/0036-reranker-reads-the-whole-report.md)
 37. [Inventory-based scoring and verified baseline imports for fresh-2026](docs/decisions/0037-research-corrections.md)
+38. [Local incremental engine, MCP server, local-folder browser search, and diagnostic probes](docs/decisions/0038-local-engine-mcp-and-diagnostic-probes.md)
 
 ## Adding a retriever
 
@@ -607,13 +618,14 @@ Implement `retrieve(query, level, k) -> list[str]`, returning file paths for `le
 | 7 | Fine-tuned cross-encoder reranking, shared-prefix KV cache | done (ADR 0007) |
 | 9 | In-browser rankers trained on 131 projects, static-embedding semantic index | done (ADR 0010, 0011) |
 | 10 | The fine-tuned reranker for the website on a GPU server | done (ADR 0021, 0026, 0034): one adapter for all six languages, off by default |
-| 11 | Website in JavaScript, TypeScript, Go, Java and Rust | done (ADR 0025); C, C++, C# and PHP planned for early 2027 |
+| 11 | Universal language support (Tier-1 Tree-sitter in 6 languages + Tier-2 45+ languages + Tier-3 fallback) | done (ADR 0025, ADR 0038); empirical Tier-2 calibration benchmarks planned |
 | 12 | Live accuracy on bugs fixed each week | running (ADR 0023) |
 | 13 | fresh-2026: 580 bugs reported August to November 2026, Allfather against SweRank, frontier models and coding agents | scored with inventory-based matching (ADR 0033, 0037); human-reviewed answer keys in progress |
 | 14 | A public leaderboard entry: Long Code Arena bug localization, Python and Java | first version scored (F1 0.401), not submitted (ADR 0035) |
 | 15 | A GPU reranker that reads the whole report | tested, not adopted (ADR 0036) |
+| 16 | Local CLI, 9-tool MCP server, Git co-change & diff impact, client PAT & live folders, VS Code extension | done (ADR 0038) |
 | 8 | LLM listwise reranking of the top 10 (needs an API model) | next |
-| 5 | Persistent on-disk index, incremental updates | planned |
+| 5 | Persistent on-disk SQLite index, incremental sync, and native OS file watcher (`watchfiles`) | done (ADR 0038) |
 
 What would move the numbers further, in expected order of impact. Each is developed on training data and measured on a new set of bugs sealed before it runs:
 
