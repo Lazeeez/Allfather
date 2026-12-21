@@ -427,6 +427,7 @@ def cmd_locate(args: argparse.Namespace) -> None:
         default_reranker_adapter,
         format_context_pack,
     )
+    from allfather.search.onnx_dense import default_onnx_model_dir
 
     query = " ".join(args.query)
     if args.file:
@@ -438,11 +439,13 @@ def cmd_locate(args: argparse.Namespace) -> None:
         if args.rerank_adapter
         else (default_reranker_adapter() if args.rerank else None)
     )
+    onnx_dir = args.onnx_model or default_onnx_model_dir()
     engine = LocalEngine(
         root=args.path,
         assets_dir=args.assets or default_assets_dir(),
         use_semantic=not args.no_semantic,
         rerank_adapter=adapter,
+        onnx_model=onnx_dir,
     )
     res = engine.locate(
         query,
@@ -450,6 +453,7 @@ def cmd_locate(args: argparse.Namespace) -> None:
         include_tests=args.include_tests,
         scope=args.scope,
         include_text=args.context_pack or args.with_source,
+        listwise=args.listwise,
     )
     if args.json:
         print(json.dumps(res.to_dict(include_text=args.with_source), indent=2))
@@ -486,6 +490,11 @@ def cmd_locate(args: argparse.Namespace) -> None:
             if hit.callees:
                 parts.append(f"callees: {', '.join(hit.callees[:3])}")
             print(f"      {' | '.join(parts)}")
+    if res.similar_commits:
+        print("\nSimilar past commits:")
+        for c in res.similar_commits[:4]:
+            tag = "fix, " if c["is_fix"] else ""
+            print(f"  - {c['sha']} ({tag}{c['age_days']}d ago): {c['subject']}")
     if res.co_changes:
         print("\nFrequently co-changed files:")
         for c in res.co_changes[:4]:
@@ -494,6 +503,63 @@ def cmd_locate(args: argparse.Namespace) -> None:
         print("\nRelated tests:")
         for t in res.related_tests[:4]:
             print(f"  - {t['path']}  ({'; '.join(t['reasons'])})")
+
+
+def cmd_init(args: argparse.Namespace) -> None:
+    from allfather.init_setup import run_init
+
+    targets = args.target if args.target else None
+    out = run_init(
+        args.path,
+        targets=targets,
+        command=args.command_bin,
+        watch=not args.no_watch,
+        rerank=args.rerank,
+        rules=args.rules,
+        dry_run=args.dry_run,
+    )
+    if args.json:
+        print(json.dumps(out, indent=2))
+        return
+    mode = "Dry run" if out["dry_run"] else "Configured"
+    print(f"{mode} Allfather MCP in {out['root']} ({', '.join(out['targets'])}):")
+    for f in out["files"]:
+        print(f"  [{f['status']}] {f['target']:<9} -> {f['path']}")
+    if out["rules"]:
+        print(f"  [{out['rules']['status']}] rules     -> {out['rules']['path']}")
+
+
+def cmd_serve(args: argparse.Namespace) -> None:
+    from allfather.daemon import WorkspaceHub, make_http_server, parse_repo_specs
+    from allfather.local import default_reranker_adapter
+
+    specs = args.repo or [str(args.path)]
+    repos = parse_repo_specs(specs)
+    adapter = (
+        args.rerank_adapter
+        if args.rerank_adapter
+        else (default_reranker_adapter() if args.rerank else None)
+    )
+    hub = WorkspaceHub(
+        repos,
+        assets_dir=args.assets,
+        use_semantic=not args.no_semantic,
+        rerank_adapter=adapter,
+        watch=args.watch,
+    )
+    server = make_http_server(hub, host=args.host, port=args.port)
+    print(
+        f"Allfather daemon listening on http://{args.host}:{args.port} "
+        f"(repos: {', '.join(sorted(repos))})",
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        hub.close()
 
 
 def cmd_query(args: argparse.Namespace) -> None:
@@ -811,7 +877,14 @@ def main(argv: list[str] | None = None) -> None:
 
     loc = sub.add_parser("locate", help="localize a bug in any local repository (offline cascade)")
     loc.add_argument("query", nargs="*", help="bug report, error message, or description")
-    loc.add_argument("--path", type=Path, default=Path("."), help="local repository directory")
+    loc.add_argument(
+        "--path",
+        "--repo",
+        dest="path",
+        type=Path,
+        default=Path("."),
+        help="local repository directory",
+    )
     loc.add_argument("--file", type=Path, help="read query text from a file")
     loc.add_argument("--scope", help="restrict search to a relative subfolder")
     loc.add_argument("--include-tests", action="store_true", help="include test files")
@@ -822,6 +895,16 @@ def main(argv: list[str] | None = None) -> None:
         help="run local Qwen3 cross-encoder reranker over top 50 (requires dense extra + adapter)",
     )
     loc.add_argument("--rerank-adapter", type=Path, help="explicit path to a local LoRA adapter")
+    loc.add_argument(
+        "--onnx-model",
+        type=Path,
+        help="optional ONNX dense embedding model directory (requires onnx extra)",
+    )
+    loc.add_argument(
+        "--listwise",
+        action="store_true",
+        help="opt-in Stage-4 BYOK/Ollama listwise reranking over top 10 candidates",
+    )
     loc.add_argument("--files", action="store_true", help="show ranked files instead of functions")
     loc.add_argument("--with-source", action="store_true", help="include function source in JSON")
     loc.add_argument("--context-pack", action="store_true", help="emit Markdown agent context pack")
@@ -834,7 +917,14 @@ def main(argv: list[str] | None = None) -> None:
 
     ins = sub.add_parser("inspect", help="inspect a symbol's source and call-graph neighbors")
     ins.add_argument("symbol", help="path::qualname (or unique qualname)")
-    ins.add_argument("--path", type=Path, default=Path("."), help="local repository directory")
+    ins.add_argument(
+        "--path",
+        "--repo",
+        dest="path",
+        type=Path,
+        default=Path("."),
+        help="local repository directory",
+    )
     ins.add_argument("--context", type=int, default=0, help="extra surrounding lines")
     ins.add_argument("--json", action="store_true")
     ins.add_argument("--assets", type=Path)
@@ -850,7 +940,14 @@ def main(argv: list[str] | None = None) -> None:
     prb.set_defaults(func=cmd_probe)
 
     mcp = sub.add_parser("mcp", help="start Allfather as an MCP stdio server for coding agents")
-    mcp.add_argument("--path", type=Path, default=Path("."), help="local repository directory")
+    mcp.add_argument(
+        "--path",
+        "--repo",
+        dest="path",
+        type=Path,
+        default=Path("."),
+        help="local repository directory",
+    )
     mcp.add_argument(
         "--assets", type=Path, help="directory containing ranker.json/static-model.bin"
     )
@@ -864,11 +961,54 @@ def main(argv: list[str] | None = None) -> None:
     mcp.add_argument("--rerank-adapter", type=Path, help="explicit path to a local LoRA adapter")
     mcp.set_defaults(func=cmd_mcp)
 
+    ini = sub.add_parser(
+        "init",
+        help="auto-configure Allfather MCP for Claude Code, Cursor, VS Code, Codex, Windsurf",
+    )
+    ini.add_argument(
+        "--path", "--repo", dest="path", type=Path, default=Path("."), help="project directory"
+    )
+    ini.add_argument(
+        "--target",
+        action="append",
+        choices=["claude", "cursor", "vscode", "codex", "windsurf"],
+        help="specific agent config(s) to write (repeatable; defaults to auto-detect)",
+    )
+    ini.add_argument("--command-bin", default="uvx", help="command executable (default: uvx)")
+    ini.add_argument("--no-watch", action="store_true", help="omit --watch flag from MCP args")
+    ini.add_argument("--rerank", action="store_true", help="enable --rerank in MCP args")
+    ini.add_argument(
+        "--rules",
+        action="store_true",
+        help="add Allfather MCP guidance block to CLAUDE.md or AGENTS.md",
+    )
+    ini.add_argument("--dry-run", action="store_true", help="preview changes without writing files")
+    ini.add_argument("--json", action="store_true")
+    ini.set_defaults(func=cmd_init)
+
+    srv = sub.add_parser(
+        "serve", help="run a persistent localhost HTTP daemon over one or more warm repositories"
+    )
+    srv.add_argument(
+        "--repo",
+        action="append",
+        help="repository to mount as `name=path` or `path` (repeatable for multi-repo search)",
+    )
+    srv.add_argument("--path", type=Path, default=Path("."), help="default repo if --repo omitted")
+    srv.add_argument("--host", default="127.0.0.1")
+    srv.add_argument("--port", type=int, default=7777)
+    srv.add_argument("--watch", action="store_true")
+    srv.add_argument("--no-semantic", action="store_true")
+    srv.add_argument("--rerank", action="store_true")
+    srv.add_argument("--rerank-adapter", type=Path)
+    srv.add_argument("--assets", type=Path)
+    srv.set_defaults(func=cmd_serve)
+
     qry = sub.add_parser(
         "query", help="dual-mode structured code search (filters, regex, semantic)"
     )
     qry.add_argument("query", nargs="+", help="query with optional lang:/path:/sym:/calls:/regex")
-    qry.add_argument("--path", type=Path, default=Path("."))
+    qry.add_argument("--path", "--repo", dest="path", type=Path, default=Path("."))
     qry.add_argument("--scope")
     qry.add_argument("--regex", action="store_true")
     qry.add_argument("--case-sensitive", action="store_true")
@@ -881,7 +1021,7 @@ def main(argv: list[str] | None = None) -> None:
 
     refs = sub.add_parser("refs", help="find AST-accurate symbol references across all 6 languages")
     refs.add_argument("symbol", help="symbol name or path::qualname")
-    refs.add_argument("--path", type=Path, default=Path("."))
+    refs.add_argument("--path", "--repo", dest="path", type=Path, default=Path("."))
     refs.add_argument("--scope")
     refs.add_argument("--no-tests", action="store_true")
     refs.add_argument("--limit", type=int, default=50)
@@ -891,7 +1031,7 @@ def main(argv: list[str] | None = None) -> None:
 
     coc = sub.add_parser("cochange", help="git co-change partners, imports, and related tests")
     coc.add_argument("target", help="file path or path::qualname")
-    coc.add_argument("--path", type=Path, default=Path("."))
+    coc.add_argument("--path", "--repo", dest="path", type=Path, default=Path("."))
     coc.add_argument("--no-tests", action="store_true")
     coc.add_argument("--limit", type=int, default=8)
     coc.add_argument("--json", action="store_true")
@@ -900,7 +1040,7 @@ def main(argv: list[str] | None = None) -> None:
 
     imp = sub.add_parser("impact", help="analyze git diff blast radius and recommended tests")
     imp.add_argument("--ref", help="git ref or range (defaults to working tree vs HEAD)")
-    imp.add_argument("--path", type=Path, default=Path("."))
+    imp.add_argument("--path", "--repo", dest="path", type=Path, default=Path("."))
     imp.add_argument("--depth", type=int, default=2)
     imp.add_argument("--limit", type=int, default=15)
     imp.add_argument("--json", action="store_true")

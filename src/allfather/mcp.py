@@ -63,6 +63,39 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "default": "json",
                     "description": "Return structured JSON or a concise Markdown context pack.",
                 },
+                "listwise": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Opt-in Stage-4 BYOK/Ollama listwise reranking over top 10 when configured.",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "get_context_pack",
+        "description": (
+            "Build one surgical, token-budgeted context bundle for coding agents: top culprit "
+            "functions with exact line ranges, 1-hop caller/callee signatures, calibrated confidence, "
+            "similar past Git fix commits, co-change risks, and recommended tests."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Bug report, stack trace, or coding task description.",
+                },
+                "max_tokens": {
+                    "type": "integer",
+                    "minimum": 400,
+                    "maximum": 24000,
+                    "default": 4000,
+                    "description": "Approximate token budget for the returned Markdown context pack.",
+                },
+                "scope": {"type": "string"},
+                "include_tests": {"type": "boolean", "default": False},
+                "listwise": {"type": "boolean", "default": False},
             },
             "required": ["query"],
         },
@@ -339,10 +372,24 @@ class MCPServer:
                 include_tests=include_tests,
                 scope=scope,
                 include_text=include_text or fmt == "context_pack",
+                listwise=bool(args.get("listwise", False)),
             )
             if fmt == "context_pack":
                 return format_context_pack(res, query, max_functions=min(top_k, 8)), False
             return json.dumps(res.to_dict(include_text=include_text), indent=2), False
+
+        if name == "get_context_pack":
+            query = str(args.get("query", ""))
+            if not query.strip():
+                return json.dumps({"error": "query must be nonempty"}), True
+            pack = self.engine.build_context_pack(
+                query,
+                max_tokens=max(400, min(int(args.get("max_tokens", 4000)), 24_000)),
+                include_tests=bool(args.get("include_tests", False)),
+                scope=args.get("scope") or None,
+                listwise=bool(args.get("listwise", False)),
+            )
+            return json.dumps(pack, indent=2), False
 
         if name == "inspect_symbol":
             symbol_id = str(args.get("symbol_id", ""))

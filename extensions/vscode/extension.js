@@ -72,7 +72,7 @@ function activate(context) {
           const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
           if (!root) return [];
           const { command, argsPrefix, watch, rerank } = getConfig();
-          const args = [...argsPrefix, "mcp", "--repo", root];
+          const args = [...argsPrefix, "mcp", "--path", root];
           if (watch) args.push("--watch");
           if (rerank) args.push("--rerank");
           return [new vscode.McpStdioServerDefinition("Allfather Local Code Search", command, args, {}, "0.2.0")];
@@ -99,7 +99,7 @@ function activate(context) {
         const extra = rerank ? ["--rerank"] : [];
         const res = await vscode.window.withProgress(
           { location: vscode.ProgressLocation.Notification, title: "Allfather: locating bug…" },
-          () => runAllfatherJson(["locate", root, query, ...extra], root),
+          () => runAllfatherJson(["locate", query, "--path", root, ...extra], root),
         );
         const items = (res.hits || []).map((h, i) => ({
           label: `#${i + 1} ${h.qualname}`,
@@ -124,7 +124,7 @@ function activate(context) {
       });
       if (!query?.trim()) return;
       try {
-        const res = await runAllfatherJson(["query", root, query], root);
+        const res = await runAllfatherJson(["query", query, "--path", root], root);
         const items = (res.hits || []).map((h) => ({
           label: h.qualname,
           description: `${h.path}:${h.start_line}`,
@@ -147,7 +147,7 @@ function activate(context) {
       const sym = range ? editor.document.getText(range) : await vscode.window.showInputBox({ prompt: "Symbol name" });
       if (!sym?.trim()) return;
       try {
-        const res = await runAllfatherJson(["refs", root, sym], root);
+        const res = await runAllfatherJson(["refs", sym, "--path", root], root);
         const items = (res.references || []).map((r) => ({
           label: `${r.path}:${r.line}`,
           description: r.kind,
@@ -166,7 +166,7 @@ function activate(context) {
       const root = workspaceRoot();
       if (!root) return;
       try {
-        const res = await runAllfatherJson(["impact", root], root);
+        const res = await runAllfatherJson(["impact", "--path", root], root);
         output.clear();
         output.appendLine(`=== Allfather Diff Impact (${res.ref}) ===`);
         output.appendLine(`Changed files: ${(res.changed_files || []).length}`);

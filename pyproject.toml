@@ -55,6 +55,10 @@ dense = [
 watch = [
     "watchfiles>=1.0",
 ]
+# Lightweight ONNX Runtime dense embeddings without PyTorch/CUDA.
+onnx = [
+    "onnxruntime>=1.19",
+]
 
 [project.scripts]
 allfather = "allfather.cli:main"

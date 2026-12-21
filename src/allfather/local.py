@@ -306,6 +306,9 @@ class LocateResult:
     diagnostics: Diagnostics
     co_changes: tuple[dict[str, Any], ...] = ()
     related_tests: tuple[dict[str, Any], ...] = ()
+    similar_commits: tuple[dict[str, Any], ...] = ()
+    hypotheses: tuple[dict[str, str], ...] = ()
+    recommended_count: int | None = None
 
     def to_dict(self, include_text: bool = False) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -324,6 +327,12 @@ class LocateResult:
             out["co_changes"] = list(self.co_changes)
         if self.related_tests:
             out["related_tests"] = list(self.related_tests)
+        if self.similar_commits:
+            out["similar_commits"] = list(self.similar_commits)
+        if self.hypotheses:
+            out["hypotheses"] = list(self.hypotheses)
+        if self.recommended_count is not None:
+            out["recommended_count"] = self.recommended_count
         return out
 
 
@@ -942,10 +951,14 @@ class LocalEngine:
     persist_cache: bool = True
     rerank_adapter: Path | None = None
     rerank_depth: int = 50
+    onnx_model: Path | None = None
     _ranker: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _confidence: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _static: LocalStaticModel | None = field(default=None, init=False, repr=False)
     _static_loaded: bool = field(default=False, init=False, repr=False)
+    _onnx: Any = field(default=None, init=False, repr=False)
+    _onnx_loaded: bool = field(default=False, init=False, repr=False)
+    _onnx_vectors: dict[bytes, np.ndarray] = field(default_factory=dict, init=False, repr=False)
     _ce: Any = field(default=None, init=False, repr=False)
     _ce_loaded: bool = field(default=False, init=False, repr=False)
     _disk_cache: _LocalDiskCache | None = field(default=None, init=False, repr=False)
@@ -1060,6 +1073,19 @@ class LocalEngine:
         if self._disk_cache is not None:
             self._disk_cache.close()
             self._disk_cache = None
+
+    def _get_onnx_encoder(self) -> Any:
+        if self.onnx_model is None:
+            return None
+        if not self._onnx_loaded:
+            self._onnx_loaded = True
+            try:
+                from allfather.search.onnx_dense import OnnxDenseEncoder
+
+                self._onnx = OnnxDenseEncoder(self.onnx_model)
+            except Exception:
+                self._onnx = None
+        return self._onnx
 
     def _get_reranker(self) -> Any:
         if self.rerank_adapter is None:
@@ -1350,6 +1376,7 @@ class LocalEngine:
         include_tests: bool = False,
         scope: str | None = None,
         include_text: bool = False,
+        listwise: bool = False,
     ) -> LocateResult:
         view, index_ms = self.sync(include_tests=include_tests, scope=scope)
         t0 = time.perf_counter()
@@ -1394,6 +1421,31 @@ class LocalEngine:
             qvecs = self._static.encode([query, title])
             sem = (view.embeddings @ qvecs[0]).astype(np.float32)
             title_sem = (view.embeddings @ qvecs[1]).astype(np.float32)
+
+        onnx_enc = self._get_onnx_encoder()
+        if onnx_enc is not None and view.units:
+            cand_rows = set(top_k(lex, min(120, len(view.units))).tolist())
+            if sem is not None:
+                cand_rows.update(top_k(sem, min(120, len(view.units))).tolist())
+            missing_idx = [i for i in cand_rows if view.units[i].key not in self._onnx_vectors]
+            if missing_idx:
+                texts = [
+                    _unit_text(view.units[i].qualname, view.units[i].text) for i in missing_idx
+                ]
+                vecs = onnx_enc.encode(texts)
+                for row_i, u_idx in enumerate(missing_idx):
+                    self._onnx_vectors[view.units[u_idx].key] = vecs[row_i]
+            oq = onnx_enc.encode([query, title])
+            if oq.shape[0] == 2 and oq.shape[1] > 0:
+                if sem is None:
+                    sem = np.zeros(len(view.units), dtype=np.float32)
+                if title_sem is None:
+                    title_sem = np.zeros(len(view.units), dtype=np.float32)
+                for i in cand_rows:
+                    v = self._onnx_vectors.get(view.units[i].key)
+                    if v is not None and v.shape[0] == oq.shape[1]:
+                        sem[i] = float(0.5 * sem[i] + 0.5 * float(v @ oq[0]))
+                        title_sem[i] = float(0.5 * title_sem[i] + 0.5 * float(v @ oq[1]))
 
         multilang = bool(self._ranker and self._ranker.get("meta", {}).get("multilang", True))
         mentions = _enrich_universal_mentions(Mentions.parse(query, multilang=multilang), query)
@@ -1574,6 +1626,34 @@ class LocalEngine:
                     co_map[partner.path] = {**partner.to_dict(), "with": src}
         co_changes = tuple(sorted(co_map.values(), key=lambda x: (-x["score"], x["path"]))[:6])
         related_tests = tuple(git_intel.related_tests(top_paths, all_repo_paths, limit=6))
+        similar_commits = tuple(git_intel.similar_commits(query, limit=4))
+
+        hypotheses: tuple[dict[str, str], ...] = ()
+        recommended_count: int | None = None
+        if listwise and len(hits) >= 2:
+            from allfather.rank.listwise import rerank_listwise
+
+            lw_input = [
+                {
+                    "id": h.id,
+                    "path": h.path,
+                    "start_line": h.start_line,
+                    "end_line": h.end_line,
+                    "callers": list(h.callers),
+                    "callees": list(h.callees),
+                    "text": view.units[view.id_to_row[h.id]].text if h.id in view.id_to_row else "",
+                }
+                for h in hits[:10]
+            ]
+            lw = rerank_listwise(query, lw_input)
+            if lw is not None:
+                by_id = {h.id: h for h in hits}
+                reordered = [by_id[uid] for uid in lw.ordered_ids if uid in by_id]
+                reordered.extend(h for h in hits if h.id not in set(lw.ordered_ids))
+                hits = reordered
+                hypotheses = lw.hypotheses
+                recommended_count = lw.recommended_count
+                stage_name = "listwise"
 
         return LocateResult(
             root=str(self.root),
@@ -1588,7 +1668,73 @@ class LocalEngine:
             diagnostics=diag,
             co_changes=co_changes,
             related_tests=related_tests,
+            similar_commits=similar_commits,
+            hypotheses=hypotheses,
+            recommended_count=recommended_count,
         )
+
+    def build_context_pack(
+        self,
+        query: str,
+        *,
+        max_tokens: int = 4000,
+        include_tests: bool = False,
+        scope: str | None = None,
+        top_k_results: int = 8,
+        listwise: bool = False,
+    ) -> dict[str, Any]:
+        """Build a surgical, token-budgeted context bundle for coding agents (one MCP call)."""
+        view, _ = self.sync(include_tests=include_tests, scope=scope)
+        res = self.locate(
+            query,
+            top_k_results=top_k_results,
+            include_tests=include_tests,
+            scope=scope,
+            include_text=True,
+            listwise=listwise,
+        )
+        max_chars = max(1200, max_tokens * 4)
+        top_ids = {h.id for h in res.hits[:5]}
+        neighbor_sigs: list[str] = []
+        seen_neighbors: set[str] = set()
+        for h in res.hits[:3]:
+            for nid in (*h.callers[:3], *h.callees[:3]):
+                if nid in top_ids or nid in seen_neighbors:
+                    continue
+                seen_neighbors.add(nid)
+                row = view.id_to_row.get(nid)
+                if row is None:
+                    continue
+                u = view.units[row]
+                sig_line = next(
+                    (ln.strip() for ln in u.text.splitlines() if ln.strip()), u.qualname
+                )
+                neighbor_sigs.append(f"- `{u.path}:{u.start_line}` — `{sig_line[:140]}`")
+                if len(neighbor_sigs) >= 10:
+                    break
+            if len(neighbor_sigs) >= 10:
+                break
+
+        md = format_context_pack(
+            res,
+            query,
+            max_functions=res.recommended_count or min(6, top_k_results),
+            max_chars=max_chars,
+            neighbor_signatures=neighbor_sigs,
+        )
+        est_tokens = max(1, (len(md) + 3) // 4)
+        return {
+            "root": res.root,
+            "stage": res.stage,
+            "budget_tokens": max_tokens,
+            "estimated_tokens": est_tokens,
+            "included_symbols": [h.id for h in res.hits[: res.recommended_count or 6]],
+            "diagnostics": res.diagnostics.to_dict(),
+            "similar_commits": list(res.similar_commits),
+            "co_changes": list(res.co_changes),
+            "related_tests": list(res.related_tests),
+            "markdown": md,
+        }
 
     def inspect_symbol(
         self,
@@ -2365,6 +2511,7 @@ def format_context_pack(
     *,
     max_functions: int = 5,
     max_chars: int = 12_000,
+    neighbor_signatures: list[str] | None = None,
 ) -> str:
     """Render a compact, evidence-grounded Markdown context pack for developers or coding agents."""
     d = result.diagnostics
@@ -2373,11 +2520,13 @@ def format_context_pack(
         if d.confidence is not None
         else "UNESTIMATED (short query)"
     )
+    hyp_map = {h["id"]: h["reason"] for h in result.hypotheses}
     lines = [
         "# Allfather Localization Context Pack",
         "",
         f"- **Repository:** `{result.root}` ({result.files_indexed:,} files, {result.units_indexed:,} units, stage: `{result.stage}`)",
-        f"- **Confidence:** {conf}",
+        f"- **Confidence:** {conf}"
+        + (" *(uncalibrated Tier-2/3)*" if not d.confidence_calibrated else ""),
         f"- **Guidance:** {d.guidance}",
         "",
         "## Query",
@@ -2395,6 +2544,8 @@ def format_context_pack(
             f"### {i}. `{hit.qualname}` — `{hit.path}:{hit.start_line}-{hit.end_line}`",
             f"- **Signals:** {reasons_str}" + (f" | **Why:** {why_str}" if why_str else ""),
         ]
+        if hit.id in hyp_map:
+            header.append(f"- **Hypothesis:** {hyp_map[hit.id]}")
         if hit.callers:
             header.append(f"- **Callers:** {', '.join(f'`{c}`' for c in hit.callers[:4])}")
         if hit.callees:
@@ -2413,12 +2564,26 @@ def format_context_pack(
             break
         lines.append(block.rstrip("\n"))
         used += len(block)
+    if neighbor_signatures:
+        lines.append("## 1-Hop Neighbor Signatures")
+        lines.append("")
+        lines.extend(neighbor_signatures[:10])
+        lines.append("")
     if result.files:
         lines.append("## Top Candidate Files")
         lines.append("")
         for i, fh in enumerate(result.files[:5], start=1):
             fns = ", ".join(f"`{fn}`" for fn in fh.functions[:3])
             lines.append(f"{i}. `{fh.path}`" + (f" — {fns}" if fns else ""))
+    if result.similar_commits:
+        lines.append("")
+        lines.append("## Similar Past Commits (Local Git History)")
+        lines.append("")
+        lines.extend(
+            f"- `{c['sha']}` ({'fix, ' if c['is_fix'] else ''}{c['age_days']}d ago): "
+            f"{c['subject']} — files: {', '.join(f'`{f}`' for f in c['files'][:3])}"
+            for c in result.similar_commits[:4]
+        )
     if result.co_changes:
         lines.append("")
         lines.append("## Frequently Co-Changed Files (Git History)")

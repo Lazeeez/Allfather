@@ -1,15 +1,15 @@
-name: Allfather bug localization
-description: Comments on a new issue with the functions and files most likely to need the fix, ranked by Allfather.
+name: Allfather bug localization & PR impact
+description: Comments on new issues with culprit functions and on pull requests with blast-radius callers, forgotten co-change files, and recommended tests.
 author: Lazeeez
 branding:
   icon: search
   color: yellow
 inputs:
   github-token:
-    description: Token used to read the issue and comment on it (needs issues write).
+    description: Token used to read issues/PRs and post comments (needs issues/pull-requests write).
     default: ${{ github.token }}
   top:
-    description: How many functions to list.
+    description: How many functions to list for issue localization.
     default: "5"
 runs:
   using: composite
@@ -29,11 +29,19 @@ runs:
     - name: Install Allfather
       shell: bash
       run: uv sync --locked --project "$GITHUB_ACTION_PATH"
-    - name: Rank and comment
-      if: github.event.issue.pull_request == null
+    - name: Rank issue and comment
+      if: github.event_name == 'issues' && github.event.issue.pull_request == null
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         ALLFATHER_TOP: ${{ inputs.top }}
         ISSUE: ${{ github.event.issue.number }}
       run: uv run --project "$GITHUB_ACTION_PATH" python "$GITHUB_ACTION_PATH/scripts/allfather_action.py" --repo "$GITHUB_REPOSITORY" --issue "$ISSUE" --sha "$GITHUB_SHA" --workspace "$GITHUB_WORKSPACE"
+    - name: Analyze PR blast radius and comment
+      if: github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: uv run --project "$GITHUB_ACTION_PATH" python "$GITHUB_ACTION_PATH/scripts/allfather_action.py" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --base-ref "$BASE_SHA" --sha "$GITHUB_SHA" --workspace "$GITHUB_WORKSPACE"

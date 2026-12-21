@@ -354,6 +354,36 @@ class LocalGitIntel:
                 out[f] += w
         return dict(out)
 
+    def similar_commits(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
+        """Past commits (prioritizing bug fixes) whose message matches `query`."""
+        if not self._ensure_loaded() or self._msg_index is None or self._vocab is None:
+            return []
+        scores = self._msg_index.scores(self._vocab.lookup(code_counts(query)))
+        now = self._commits[0].timestamp if self._commits else int(time.time())
+        ranked: list[tuple[float, CommitRecord]] = []
+        for ci in top_k(scores, max(limit * 4, 20)):
+            sc = float(scores[ci])
+            if sc <= 0:
+                break
+            c = self._commits[int(ci)]
+            if len(c.files) > _MAX_COMMIT_FILES:
+                continue
+            boosted = sc * (1.25 if c.is_fix else 1.0)
+            ranked.append((boosted, c))
+        ranked.sort(key=lambda item: (-item[0], -item[1].timestamp))
+        return [
+            {
+                "sha": c.sha[:10],
+                "subject": c.subject[:140],
+                "author": c.author,
+                "age_days": round(max(0.0, (now - c.timestamp) / _DAY), 1),
+                "is_fix": c.is_fix,
+                "score": round(sc, 3),
+                "files": list(c.files[:6]),
+            }
+            for sc, c in ranked[:limit]
+        ]
+
     def working_diff(self, ref: str | None = None) -> list[ChangedFile]:
         """Parse local uncommitted changes (or `git diff <ref>`) into file/line edits."""
         if not (self.root / ".git").exists():

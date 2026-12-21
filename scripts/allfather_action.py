@@ -154,10 +154,88 @@ def comment(
     return "\n".join(lines)
 
 
+def pr_impact_comment(repo: str, sha: str, pr_number: int, impact: dict) -> str:
+    """Render a zero-LLM-cost PR blast-radius, co-change risk, and test-selection review comment."""
+    blob = f"https://github.com/{repo}/blob/{sha}"
+    changed = impact.get("changed_files") or []
+    callers = impact.get("impacted_callers") or []
+    importers = impact.get("impacted_importers") or []
+    forgotten = impact.get("likely_forgotten_co_changes") or []
+    tests = impact.get("recommended_tests") or []
+    lines = [
+        MARK,
+        f"**Allfather PR Impact** analyzed **{len(changed)}** changed file(s) in `{repo}` at `{sha[:7]}` (zero LLM cost, `{impact.get('query_ms', 0):.0f} ms`).",
+        "",
+    ]
+    if forgotten:
+        lines += [
+            "### Likely Forgotten Co-Changes (Git History)",
+            "| File | Co-changed with | Shared commits | Confidence |",
+            "|---|---|---|---|",
+        ]
+        for f in forgotten[:6]:
+            p = f["path"]
+            lines.append(
+                f"| [`{p}`]({blob}/{urllib.parse.quote(p)}) | `{f['co_changed_with']}` "
+                f"| {f['shared_commits']} | {round(f['confidence'] * 100)}% |"
+            )
+        lines.append("")
+    if callers:
+        lines += [
+            "### Impacted Callers",
+            "| Caller | File | Calls modified symbol(s) |",
+            "|---|---|---|",
+        ]
+        for c in callers[:8]:
+            p = c["path"]
+            ln = c.get("start_line", 1)
+            calls = ", ".join(f"`{s}`" for s in (c.get("calls_modified") or [])[:2])
+            lines.append(
+                f"| `{c['id'].split('::', 1)[-1]}` | [{p}:{ln}]({blob}/{urllib.parse.quote(p)}#L{ln}) | {calls} |"
+            )
+        lines.append("")
+    if importers:
+        lines.append(
+            "**Impacted importers:** "
+            + ", ".join(
+                f"[`{imp['path']}`]({blob}/{urllib.parse.quote(imp['path'])})"
+                for imp in importers[:8]
+            )
+        )
+        lines.append("")
+    if tests:
+        lines += ["### Recommended Tests to Run"]
+        for t in tests[:8]:
+            p = t["path"]
+            why = "; ".join(t.get("reasons") or [])
+            lines.append(
+                f"- [`{p}`]({blob}/{urllib.parse.quote(p)})" + (f" — {why}" if why else "")
+            )
+        lines.append("")
+    if not (forgotten or callers or importers or tests):
+        lines.append("No downstream callers, co-change risks, or impacted test suites detected.")
+        lines.append("")
+    lines.append(
+        f"<sub>Computed offline by [Allfather]({SITE}/{repo}/pull/{pr_number}) from AST call/import graphs and Git co-change history.</sub>"
+    )
+    return "\n".join(lines)
+
+
+def _upsert_comment(repo: str, number: int, body: str, token: str) -> None:
+    existing = github(f"/repos/{repo}/issues/{number}/comments?per_page=100", token)
+    mine = next((c for c in existing if MARK in (c.get("body") or "")), None)
+    if mine:
+        github(f"/repos/{repo}/issues/comments/{mine['id']}", token, "PATCH", {"body": body})
+    else:
+        github(f"/repos/{repo}/issues/{number}/comments", token, "POST", {"body": body})
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", required=True)
     ap.add_argument("--issue", type=int)
+    ap.add_argument("--pr", type=int, help="pull request number for blast-radius impact review")
+    ap.add_argument("--base-ref", help="base git ref or SHA for PR diff impact (e.g. origin/main)")
     ap.add_argument("--sha", required=True)
     ap.add_argument("--workspace", type=Path, help="local checked-out repository directory")
     ap.add_argument("--text")
@@ -165,6 +243,23 @@ def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
     token = os.environ.get("GITHUB_TOKEN", "")
+
+    if args.pr:
+        if not args.workspace or not args.workspace.is_dir():
+            sys.exit("--pr mode requires --workspace pointing to a local checkout")
+        from allfather.local import LocalEngine
+
+        engine = LocalEngine(args.workspace, assets_dir=RANKER.parent, use_semantic=False)
+        ref = f"{args.base_ref}...HEAD" if args.base_ref else "HEAD~1"
+        impact = engine.diff_impact(ref=ref, depth=2, limit=15)
+        body = pr_impact_comment(args.repo, args.sha, args.pr, impact)
+        if args.dry_run or not token:
+            print(body)
+            return 0
+        _upsert_comment(args.repo, args.pr, body, token)
+        print(f"commented PR impact on {args.repo}#{args.pr}")
+        return 0
+
     if args.text is None:
         if not args.issue or not token:
             sys.exit("give --text, or --issue with GITHUB_TOKEN set")
@@ -187,12 +282,7 @@ def main() -> int:
     if args.dry_run or not args.issue:
         print(body)
         return 0
-    existing = github(f"/repos/{args.repo}/issues/{args.issue}/comments?per_page=100", token)
-    mine = next((c for c in existing if MARK in (c.get("body") or "")), None)
-    if mine:
-        github(f"/repos/{args.repo}/issues/comments/{mine['id']}", token, "PATCH", {"body": body})
-    else:
-        github(f"/repos/{args.repo}/issues/{args.issue}/comments", token, "POST", {"body": body})
+    _upsert_comment(args.repo, args.issue, body, token)
     print(f"commented on {args.repo}#{args.issue}")
     return 0
 
