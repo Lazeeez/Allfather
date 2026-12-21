@@ -179,25 +179,88 @@ def predict(stage: dict, x: np.ndarray) -> float:
     return s
 
 
+class _CompiledForest:
+    """Flattened GBDT forest for single-loop vectorized traversal across all trees."""
+
+    __slots__ = ("base", "roots", "f", "t", "l", "r", "v", "n_trees", "n_features")
+
+    def __init__(self, trees: list[dict]) -> None:
+        base = 0.0
+        roots: list[int] = []
+        f_parts: list[np.ndarray] = []
+        t_parts: list[np.ndarray] = []
+        l_parts: list[np.ndarray] = []
+        r_parts: list[np.ndarray] = []
+        v_parts: list[np.ndarray] = []
+        node_off = 0
+        leaf_off = 0
+        max_f = 0
+        for tree in trees:
+            if "f" not in tree:
+                base += float(tree["v"][0])
+                continue
+            f = np.asarray(tree["f"], dtype=np.int32)
+            t = np.asarray(tree["t"], dtype=np.float32)
+            left = np.asarray(tree["l"], dtype=np.int32)
+            right = np.asarray(tree["r"], dtype=np.int32)
+            leaves = np.asarray(tree["v"], dtype=np.float64)
+            if len(f):
+                max_f = max(max_f, int(f.max()) + 1)
+            roots.append(node_off)
+            l_parts.append(np.where(left >= 0, left + node_off, ~((~left) + leaf_off)))
+            r_parts.append(np.where(right >= 0, right + node_off, ~((~right) + leaf_off)))
+            f_parts.append(f)
+            t_parts.append(t)
+            v_parts.append(leaves)
+            node_off += len(f)
+            leaf_off += len(leaves)
+        self.base = base
+        self.roots = np.asarray(roots, dtype=np.int32)
+        self.n_trees = len(roots)
+        self.n_features = max_f
+        self.f = np.concatenate(f_parts) if f_parts else np.zeros(0, np.int32)
+        self.t = np.concatenate(t_parts) if t_parts else np.zeros(0, np.float32)
+        self.l = np.concatenate(l_parts) if l_parts else np.zeros(0, np.int32)
+        self.r = np.concatenate(r_parts) if r_parts else np.zeros(0, np.int32)
+        self.v = np.concatenate(v_parts) if v_parts else np.zeros(0, np.float64)
+
+    def predict_many(self, X: np.ndarray) -> np.ndarray:
+        n = len(X)
+        if not n or not self.n_trees:
+            return np.full(n, self.base, dtype=np.float64)
+        X32 = np.ascontiguousarray(X, dtype=np.float32)
+        # Flatten (n, n_trees) so every row x tree advances one depth level per iteration.
+        nodes = np.broadcast_to(self.roots, (n, self.n_trees)).reshape(-1).copy()
+        row_ids = np.repeat(np.arange(n, dtype=np.int32), self.n_trees)
+        active = np.arange(nodes.size, dtype=np.int32)
+        f, t, left, right = self.f, self.t, self.l, self.r
+        while active.size:
+            cur = nodes[active]
+            go_left = X32[row_ids[active], f[cur]] <= t[cur]
+            nxt = np.where(go_left, left[cur], right[cur])
+            nodes[active] = nxt
+            active = active[nxt >= 0]
+        return self.v[~nodes].reshape(n, self.n_trees).sum(axis=1) + self.base
+
+
+_FOREST_CACHE: dict[int, tuple[list[dict], _CompiledForest]] = {}
+
+
+def _compiled_forest(stage: dict) -> _CompiledForest:
+    trees = stage["trees"]
+    key = id(trees)
+    cached = _FOREST_CACHE.get(key)
+    if cached is not None and cached[0] is trees:
+        return cached[1]
+    forest = _CompiledForest(trees)
+    if len(_FOREST_CACHE) >= 32:
+        _FOREST_CACHE.clear()
+    _FOREST_CACHE[key] = (trees, forest)
+    return forest
+
+
 def predict_many(stage: dict, X: np.ndarray) -> np.ndarray:
-    X = np.asarray(X, np.float32)
-    out = np.zeros(len(X), np.float64)
-    rows = np.arange(len(X))
-    for tree in stage["trees"]:
-        if "f" not in tree:
-            out += tree["v"][0]
-            continue
-        f, t = np.asarray(tree["f"]), np.asarray(tree["t"], np.float32)
-        left, right, leaves = np.asarray(tree["l"]), np.asarray(tree["r"]), np.asarray(tree["v"])
-        node = np.zeros(len(X), np.int64)
-        active = node >= 0
-        while active.any():
-            n = node[active]
-            go_left = X[rows[active], f[n]] <= t[n]
-            node[active] = np.where(go_left, left[n], right[n])
-            active = node >= 0
-        out += leaves[~node]
-    return out
+    return _compiled_forest(stage).predict_many(X)
 
 
 FILE_FEATURES = [

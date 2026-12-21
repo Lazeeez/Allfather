@@ -364,10 +364,32 @@ class RerankedLTRRetriever(LTRRetriever):
 
         cs, p, order, top, ce = self._score(query)
         if ce is None:
-            return super().retrieve(query, level, k)
+            if level == "function":
+                ranked = [cs.ids[i] for i in order[:k]]
+                backfill, ids = cs.fallback, cs.index.ids
+            else:
+                assert cs.index.files is not None
+                pf = self.models["file"].predict(cs.Xf)
+                ranked = [
+                    cs.index.files[cs.file_rows[i]] for i in np.argsort(-pf, kind="stable")[:k]
+                ]
+                backfill, ids = cs.file_fallback, cs.index.files
+            if len(ranked) < k:
+                seen = set(ranked)
+                ranked += [
+                    ids[i] for i in top_k(backfill, 2 * k + len(ranked)) if ids[i] not in seen
+                ]
+            return ranked[:k]
         if level == "function":
             new = np.argsort(-rerank(p[top], ce, self.function_weight), kind="stable")
             ranked = [cs.ids[i] for i in top[new]] + [cs.ids[i] for i in order[self.depth :]]
+            if len(ranked) < k:
+                seen = set(ranked)
+                ranked += [
+                    cs.index.ids[i]
+                    for i in top_k(cs.fallback, 2 * k + len(ranked))
+                    if cs.index.ids[i] not in seen
+                ]
             return ranked[:k]
         assert cs.index.files is not None and cs.index.file_of_doc is not None
         pf = self.models["file"].predict(cs.Xf)

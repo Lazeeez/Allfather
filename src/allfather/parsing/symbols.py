@@ -4,7 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 
-from tree_sitter import Language, Node, Parser, Tree
+from tree_sitter import Language, Node, Parser, Query, QueryCursor, Tree
 
 from allfather.parsing import python_symbols
 from allfather.parsing.python_symbols import CLASS, FUNCTION, METHOD, Symbol
@@ -402,4 +402,186 @@ def extract_symbols(source: bytes, path: str, tree: Tree | None = None) -> list[
     out: list[Symbol] = []
     _walk(tree.root_node, _RULES[lang], path, (), None, False, out)
     out.sort(key=lambda s: (s.start_line, -s.end_line))
+    return out
+
+
+_CALL_QUERY_SRC: dict[str, str] = {
+    JAVASCRIPT: """
+        (call_expression function: [
+            (identifier) @callee
+            (member_expression property: (property_identifier) @callee)
+        ])
+        (new_expression constructor: [
+            (identifier) @callee
+            (member_expression property: (property_identifier) @callee)
+        ])
+    """,
+    TYPESCRIPT: """
+        (call_expression function: [
+            (identifier) @callee
+            (member_expression property: (property_identifier) @callee)
+        ])
+        (new_expression constructor: [
+            (identifier) @callee
+            (member_expression property: (property_identifier) @callee)
+        ])
+    """,
+    TSX: """
+        (call_expression function: [
+            (identifier) @callee
+            (member_expression property: (property_identifier) @callee)
+        ])
+        (new_expression constructor: [
+            (identifier) @callee
+            (member_expression property: (property_identifier) @callee)
+        ])
+    """,
+    GO: """
+        (call_expression function: [
+            (identifier) @callee
+            (selector_expression field: (field_identifier) @callee)
+        ])
+    """,
+    JAVA: """
+        (method_invocation name: (identifier) @callee)
+        (object_creation_expression type: [
+            (type_identifier) @callee
+            (generic_type (type_identifier) @callee)
+        ])
+    """,
+    RUST: """
+        (call_expression function: [
+            (identifier) @callee
+            (field_expression field: (field_identifier) @callee)
+            (scoped_identifier name: (identifier) @callee)
+        ])
+    """,
+}
+
+_IDENT_NODE_TYPES: dict[str, frozenset[str]] = {
+    PYTHON: frozenset({"identifier"}),
+    JAVASCRIPT: frozenset({"identifier", "property_identifier", "shorthand_property_identifier"}),
+    TYPESCRIPT: frozenset(
+        {"identifier", "property_identifier", "type_identifier", "shorthand_property_identifier"}
+    ),
+    TSX: frozenset(
+        {"identifier", "property_identifier", "type_identifier", "shorthand_property_identifier"}
+    ),
+    GO: frozenset({"identifier", "field_identifier", "type_identifier"}),
+    JAVA: frozenset({"identifier", "type_identifier"}),
+    RUST: frozenset({"identifier", "field_identifier", "type_identifier"}),
+}
+
+
+@cache
+def _call_query(lang: str) -> Query | None:
+    src = _CALL_QUERY_SRC.get(lang)
+    if src is None:
+        return None
+    return Query(_grammar(lang), src)
+
+
+def call_sites(tree: Tree, lang: str) -> list[tuple[str, int]]:
+    """Every call site in `tree` as (callee name, 1-based line) across all 6 languages."""
+    if lang == PYTHON:
+        return python_symbols.call_sites(tree)
+    query = _call_query(lang)
+    if query is None:
+        return []
+    nodes = QueryCursor(query).captures(tree.root_node).get("callee", [])
+    return [(n.text.decode("utf-8", "replace"), n.start_point[0] + 1) for n in nodes if n.text]
+
+
+def _unquote(text: str) -> str:
+    s = text.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"', "`"):
+        return s[1:-1]
+    return s
+
+
+def extract_imports(tree: Tree, lang: str) -> list[str]:
+    """Extract raw imported module/file specifiers from `tree` across all 6 languages."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: str | None) -> None:
+        if not raw:
+            return
+        cleaned = _unquote(raw).strip()
+        if cleaned and cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        t = node.type
+        if lang == PYTHON:
+            if t == "import_statement":
+                for child in node.named_children:
+                    if child.type == "dotted_name":
+                        add(_text(child))
+                    elif child.type == "aliased_import":
+                        add(_text(_field(child, "name")))
+                continue
+            if t == "import_from_statement":
+                mod = _field(node, "module_name")
+                add(_text(mod))
+                continue
+        elif lang in (JAVASCRIPT, TYPESCRIPT, TSX):
+            if t in ("import_statement", "export_statement"):
+                src = _field(node, "source")
+                if src is not None:
+                    add(_text(src))
+                continue
+            if t == "call_expression":
+                fn = _field(node, "function")
+                if fn is not None and _text(fn) in ("require", "import"):
+                    args = _field(node, "arguments")
+                    if args is not None and args.named_child_count > 0:
+                        first = args.named_children[0]
+                        if first.type in ("string", "template_string"):
+                            add(_text(first))
+        elif lang == GO:
+            if t == "import_spec":
+                add(_text(_field(node, "path")))
+                continue
+        elif lang == JAVA:
+            if t == "import_declaration":
+                for child in node.named_children:
+                    if child.type in ("scoped_identifier", "identifier"):
+                        add(_text(child))
+                continue
+        elif lang == RUST:
+            if t == "use_declaration":
+                arg = _field(node, "argument")
+                if arg is not None:
+                    raw = (_text(arg) or "").split("{", 1)[0].rstrip(":")
+                    add(raw)
+                continue
+            if t == "mod_item" and _field(node, "body") is None:
+                add(_text(_field(node, "name")))
+                continue
+        stack.extend(reversed(node.named_children))
+    return out
+
+
+def symbol_references(tree: Tree, lang: str) -> list[tuple[str, int, str]]:
+    """AST-accurate identifier & call references (excluding comments/strings) as (name, line, kind)."""
+    ident_types = _IDENT_NODE_TYPES.get(lang)
+    if ident_types is None:
+        return []
+    call_positions: set[tuple[str, int]] = set(call_sites(tree, lang))
+    out: list[tuple[str, int, str]] = []
+    stack = [tree.root_node]
+    while stack:
+        node = stack.pop()
+        if node.type in ident_types and node.text:
+            name = node.text.decode("utf-8", "replace")
+            line = node.start_point[0] + 1
+            kind = "call" if (name, line) in call_positions else "reference"
+            out.append((name, line, kind))
+            continue
+        if node.named_child_count:
+            stack.extend(reversed(node.named_children))
     return out

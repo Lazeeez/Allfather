@@ -50,7 +50,7 @@ def confidence_features(scores: np.ndarray, X: np.ndarray, chars: int) -> np.nda
             top[0] - (top[1] if len(top) > 1 else top[0]),
             top[0] - top[-1],
             p[0],
-            float(-(p * np.log(p)).sum()),
+            float(-np.where(p > 0, p * np.log(np.maximum(p, 1e-300)), 0.0).sum()),
             np.log1p(len(scores)),
             present("frame_name", "frame_both"),
             present("qual_mentioned", "name_in_code"),

@@ -64,7 +64,7 @@ def tune_cross_encoder(
     todo = [g for g in gold if g.instance_id in val]
     fn_scores = {(k, w): [] for k in DEPTHS for w in WEIGHTS}
     ltr_only, margins = [], []
-    file_scores = {w: [] for w in WEIGHTS}
+    file_scores = {(k, w): [] for k in DEPTHS for w in WEIGHTS}
     for n, g in enumerate(todo, start=1):
         cs = extractor.extract(Query(g.instance_id, g.repo, g.base_commit, queries[g.instance_id]))
         p = models["function"].predict(cs.X)
@@ -75,27 +75,24 @@ def tune_cross_encoder(
         targets = set(g.functions + g.classes)
         ltr_only.append(_metrics([cs.ids[i] for i in order], targets))
         margins.append({k: ltr_margin(p[top[:k]]) for k in DEPTHS})
+        assert cs.index.files is not None
+        pf = models["file"].predict(cs.Xf)
         for k in DEPTHS:
             for w in WEIGHTS:
                 new = np.argsort(-rerank(p[top[:k]], ce_all[:k], w), kind="stable")
                 ranked = [cs.ids[i] for i in top[:k][new]] + [cs.ids[i] for i in order[k:]]
                 fn_scores[(k, w)].append(_metrics(ranked, targets))
-
-        # Files: blend the file model with the best cross-encoder score among the file's
-        # reranked units; files without one get the lowest.
-        assert cs.index.files is not None
-        pf = models["file"].predict(cs.Xf)
-        unit_file = cs.index.file_of_doc[cs.rows[top]]
-        best = {}
-        for f, s in zip(unit_file.tolist(), ce_all.tolist(), strict=True):
-            best[f] = max(best.get(f, -math.inf), s)
-        floor = float(ce_all.min()) - 1.0
-        ce_file = np.array([best.get(int(f), floor) for f in cs.file_rows])
-        for w in WEIGHTS:
-            new = np.argsort(-rerank(pf, ce_file, w), kind="stable")
-            file_scores[w].append(
-                _metrics([cs.index.files[cs.file_rows[i]] for i in new], set(g.files))
-            )
+            unit_file = cs.index.file_of_doc[cs.rows[top[:k]]]
+            best = {}
+            for f, s in zip(unit_file.tolist(), ce_all[:k].tolist(), strict=True):
+                best[f] = max(best.get(f, -math.inf), s)
+            floor = float(ce_all[:k].min()) - 1.0 if len(ce_all[:k]) else 0.0
+            ce_file = np.array([best.get(int(f), floor) for f in cs.file_rows])
+            for w in WEIGHTS:
+                new = np.argsort(-rerank(pf, ce_file, w), kind="stable")
+                file_scores[(k, w)].append(
+                    _metrics([cs.index.files[cs.file_rows[i]] for i in new], set(g.files))
+                )
         if progress:
             progress(n, len(todo))
 
@@ -108,11 +105,12 @@ def tune_cross_encoder(
             )
         return rows
 
-    fn_rows, file_rows = table(fn_scores), table(file_scores)
+    fn_rows = table(fn_scores)
     # Declared before looking: a reranker exists to fix the top, so choose by MRR.
     pick = lambda rows: max(rows, key=lambda r: (round(r["mrr"], 4), r["recall@10"]))  # noqa: E731
     chosen = pick(fn_rows)["setting"]
     k, _ = chosen
+    file_rows = table({w: file_scores[(k, w)] for w in WEIGHTS})
     full = np.mean(fn_scores[chosen], axis=0)
     skip_rows = []
     for tau in SKIP_MARGINS:
