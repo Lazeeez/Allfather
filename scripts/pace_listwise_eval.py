@@ -33,53 +33,73 @@ from allfather.rank.listwise import ListwiseConfig, rerank_listwise  # noqa: E40
 
 
 def _checkout_base(repo: str, commit: str, work_dir: Path, mirror_dir: Path) -> Path | None:
+    del work_dir  # repo_cache holds the reusable blobless checkout per repository
     slug = repo.replace("/", "__")
-    mirror = mirror_dir / f"{slug}.git"
-    if not mirror.exists():
-        mirror.parent.mkdir(parents=True, exist_ok=True)
+    repo_cache = mirror_dir / slug
+    git_env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    if not repo_cache.exists():
+        repo_cache.parent.mkdir(parents=True, exist_ok=True)
         proc = subprocess.run(
             [
                 "git",
                 "clone",
                 "--filter=blob:none",
-                "--bare",
+                "--no-checkout",
                 f"https://github.com/{repo}.git",
-                str(mirror),
+                str(repo_cache),
             ],
             capture_output=True,
+            text=True,
+            env=git_env,
             check=False,
             timeout=180,
         )
         if proc.returncode != 0:
+            print(f"[warn] git clone failed for {repo}: {proc.stderr.strip()[:200]}", flush=True)
+            shutil.rmtree(repo_cache, ignore_errors=True)
             return None
-    checkout = work_dir / f"{slug}-{commit[:10]}"
-    if checkout.exists():
-        shutil.rmtree(checkout, ignore_errors=True)
-    checkout.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q"], cwd=checkout, check=True, capture_output=True)
-    subprocess.run(
-        ["git", "remote", "add", "origin", str(mirror)],
-        cwd=checkout,
-        check=True,
+    has_commit = subprocess.run(
+        ["git", "-C", str(repo_cache), "cat-file", "-e", f"{commit}^{{commit}}"],
         capture_output=True,
-    )
-    fetch = subprocess.run(
-        ["git", "fetch", "--depth=1", "origin", commit],
-        cwd=checkout,
-        capture_output=True,
+        env=git_env,
         check=False,
-        timeout=120,
     )
-    if fetch.returncode != 0:
-        shutil.rmtree(checkout, ignore_errors=True)
-        return None
+    if has_commit.returncode != 0:
+        fetch = subprocess.run(
+            ["git", "-C", str(repo_cache), "fetch", "--depth=1", "origin", commit],
+            capture_output=True,
+            text=True,
+            env=git_env,
+            check=False,
+            timeout=120,
+        )
+        if fetch.returncode != 0:
+            print(
+                f"[warn] git fetch failed for {repo}@{commit[:10]}: {fetch.stderr.strip()[:200]}",
+                flush=True,
+            )
+            return None
+    subprocess.run(
+        ["git", "-C", str(repo_cache), "clean", "-fdx"],
+        capture_output=True,
+        env=git_env,
+        check=False,
+    )
     co = subprocess.run(
-        ["git", "checkout", "-q", "FETCH_HEAD"], cwd=checkout, capture_output=True, check=False
+        ["git", "-C", str(repo_cache), "checkout", "--detach", "--force", commit],
+        capture_output=True,
+        text=True,
+        env=git_env,
+        check=False,
+        timeout=180,
     )
     if co.returncode != 0:
-        shutil.rmtree(checkout, ignore_errors=True)
+        print(
+            f"[warn] git checkout failed for {repo}@{commit[:10]}: {co.stderr.strip()[:200]}",
+            flush=True,
+        )
         return None
-    return checkout
+    return repo_cache
 
 
 def _load_done(jsonl_path: Path) -> dict[str, dict[str, Any]]:
@@ -238,7 +258,7 @@ def main() -> int:
                         flush=True,
                     )
             finally:
-                shutil.rmtree(co, ignore_errors=True)
+                shutil.rmtree(co / ".allfather", ignore_errors=True)
 
     final = summarize_predictions(list(done.values()))
     final["model"] = args.model
