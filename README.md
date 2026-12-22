@@ -14,7 +14,7 @@ It ships four ways:
 - **A GitHub Action** that comments on new issues with culprit functions AND on pull requests with blast-radius callers, forgotten co-change files, and recommended tests at zero LLM cost ([set-up](#github-action)).
 - **A research pipeline** (`src/allfather`, Python): the full cascade on a GPU, evaluated on SWE-bench Lite, a sealed holdout, and fresh-2026, a study on 580 recent bugs in six languages against published retrievers, frontier models and coding agents.
 
-Two-minute version: the **[case study](https://allfather.dev/case-study)**. Every decision, including the ones that didn't work, is in [docs/decisions](docs/decisions/).
+Two-minute version: the **[case study](https://allfather.dev/case-study)**. Full documentation index: **[docs/README.md](docs/README.md)** (CLI/MCP reference: [docs/local-cli-and-mcp.md](docs/local-cli-and-mcp.md), design decisions: [docs/decisions/](docs/decisions/)).
 
 ## At a glance
 
@@ -419,36 +419,43 @@ The page is 41 KB of JavaScript and 13 KB of CSS (gzipped); the map, the game an
 
 ## Local CLI, Universal Languages & MCP Server
 
+> Full CLI, Epzero ANN, trigram search, daemon bridge, editor integration, and 10-tool MCP reference: **[docs/local-cli-and-mcp.md](docs/local-cli-and-mcp.md)**.
+
 Allfather runs locally on private repositories of any programming language with zero cloud dependencies, using a **3-Tier Universal Language Architecture** (shared between Python and the browser TypeScript engine with verified chunk parity):
 
-- **Tier 1 (Exact Tree-sitter AST, 7 grammars):** Python, JavaScript, TypeScript, TSX, Go, Java, and Rust — full AST symbol extraction, call graphs, import graphs, reference search, and calibrated confidence.
-- **Tier 2 (Zero-dependency structural parser, 45+ languages):** C, C++, C#, Kotlin, Swift, Ruby, PHP, Scala, Dart, Elixir, Zig, Shell, Lua, R, Perl, Haskell, OCaml, Solidity, SQL, HCL/Terraform, Vue, Svelte, Astro, Objective-C, Groovy, Julia, Erlang, Clojure, F#, Nim, Fortran, Verilog, Protobuf, GraphQL, Crystal, Gleam, Odin, Mojo, Move, Cairo, Nix, CMake, Makefile, Dockerfile, and more — comment/string-stripped declaration spans, call/import edges, universal tracebacks (GDB/ASAN, .NET, Ruby, PHP), and comment/string-immune references.
-- **Tier 3 (Universal fallback):** Any other non-binary text/code file (YAML, TOML, Starlark, XML, shaders, etc.) split into clean ~60-line structural blocks. On repositories dominated by Tier-2/3 files, Allfather marks confidence scores as uncalibrated rather than overstating certainty.
+- **Tier 1 (Built-in Tree-sitter AST, 7 grammars):** Python, JavaScript, TypeScript, TSX, Go, Java, and Rust — full AST symbol extraction, call graphs, import graphs, comment/string-immune references, and calibrated confidence.
+- **Tier 2 (Structural parser + optional Tree-sitter AST, 45+ languages):** C, C++, C#, Kotlin, Swift, Ruby, PHP, Scala, Dart, Elixir, Zig, Shell, Lua, R, Perl, Haskell, OCaml, Solidity, SQL, HCL/Terraform, Vue, Svelte, Astro, Objective-C, Groovy, Julia, Erlang, Clojure, F#, Nim, Fortran, Verilog, Protobuf, GraphQL, Crystal, Gleam, Odin, Mojo, Move, Cairo, Nix, CMake, Makefile, Dockerfile, and more — templates/macros/operators/C# properties, header↔impl & C# namespace linking, universal tracebacks, empirical Platt adjustment (PACE job `7867662`), and automatic full Tree-sitter AST upgrade for C/C++, C#, Ruby, and PHP when `allfather[languages]` is installed.
+- **Tier 3 (Universal fallback):** Any other non-binary text/code file (YAML, TOML, Starlark, XML, shaders, etc.) split into clean ~60-line structural blocks. On repositories dominated by Tier-2/3 files, Allfather marks confidence scores clearly rather than overstating certainty.
 
 ### Local commands
 
 ```bash
-# One-command MCP setup for Claude Code, Cursor, VS Code, Codex, and Windsurf
+# One-command MCP setup + environment diagnostics
 uvx allfather init --rules
+allfather doctor --path .
 
-# Bug localization with calibrated confidence, call/import graph, past-fix commits, and Git co-change
-uv run allfather locate "redirect drops Authorization header" --path . --json
-uv run allfather locate "crash in parser" --path . --rerank      # optional local CrossEncoder rerank
-uv run allfather locate "crash in parser" --path . --listwise    # optional Stage-4 BYOK/Ollama listwise rerank
+# Bug localization with calibrated confidence, multi-view MaxSim, call/import graph, and Git co-change
+allfather locate "redirect drops Authorization header" --path . --json
+allfather locate "crash in parser" --path . --format vimgrep             # Neovim / Helix / VS Code picker
+allfather locate "crash in parser" --path . --rerank --rerank-depth 80   # Stage-3 Qwen3 cross-encoder
+allfather locate "crash in parser" --path . --listwise                   # Stage-4 BYOK/Ollama listwise rerank
+allfather locate "crash in parser" --path . --boost-history --cluster    # past-fix prior + sibling cluster
+allfather locate "crash in parser" --path . --ann epzero                 # Epzero C++20 HNSW on large repos
 
-# Structured dual-mode code search (filters + regex + BM25 + static embeddings)
-uv run allfather query "lang:cpp path:src/ calls:validate /timeout|retry/" --path .
+# Trigram-accelerated dual-mode code search (filters + /regex/ + BM25 + semantic)
+allfather query "lang:cpp path:src/ calls:validate /timeout|retry/" --path .
 
-# Exact comment/string-immune references, Git co-change partners, diff blast-radius, and multi-repo daemon
-uv run allfather refs validate_token --path .
-uv run allfather cochange src/auth.py --path .
-uv run allfather impact --ref HEAD~1 --path .                    # affected callers, co-change risks, tests
-uv run allfather serve --repo api=../api --repo web=../web --watch
+# References, co-change, diff blast-radius, self-benchmark, and persistent multi-repo daemon
+allfather refs validate_token --path . --format vimgrep
+allfather cochange src/auth.py --path .
+allfather impact --ref HEAD~1 --path .
+allfather benchmark-repo --path . --limit 25
+allfather serve --repo api=../api --repo web=../web --watch              # auto-reused by CLI & allfather.dev
 ```
 
 ### Zero-dependency MCP server (10 tools)
 
-Connect Allfather directly to Claude Code, Cursor, Codex, VS Code, or Antigravity over stdio JSON-RPC (run `uvx allfather init --rules` to configure automatically, or add manually):
+Connect Allfather directly to Claude Code, Cursor, Codex, VS Code, or Windsurf over stdio JSON-RPC (`uvx allfather init --rules` configures them automatically):
 
 ```json
 {
@@ -461,9 +468,9 @@ Connect Allfather directly to Claude Code, Cursor, Codex, VS Code, or Antigravit
 }
 ```
 
-Exposed tools: `locate_bug`, `get_context_pack`, `search_code`, `inspect_symbol`, `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, and `repo_status`. Install the optional `watch` extra (`uv sync --extra watch`) for native OS filesystem events (`watchfiles`), `onnx` (`uv sync --extra onnx`) for PyTorch-free ONNX dense embeddings, or sideload the zero-dependency VS Code / Cursor wrapper in [extensions/vscode/](extensions/vscode/). To build a self-contained wheel with bundled offline assets for `uvx allfather mcp`, run `uv run python scripts/build_wheel_assets.py && uv build`.
+Exposed tools: `locate_bug`, `get_context_pack`, `search_code`, `inspect_symbol`, `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, and `repo_status`. Optional extras: `watch` (`watchfiles` native OS events), `epzero` ([epzero.dev](https://epzero.dev) C++20 HNSW for 5k–500k+ function monorepos), `languages` (Tree-sitter AST for C++, C#, Ruby, PHP), `onnx` (zero-PyTorch INT8 ONNX dense embeddings via `scripts/export_onnx_dense.py`), and `dense` (PyTorch GPU cascade). Editor integrations: [extensions/vscode/](extensions/vscode/) and [contrib/nvim/allfather.lua](contrib/nvim/allfather.lua).
 
-Drop-in web shortcuts: replace `github.com` with `allfather.dev` on any GitHub repo, issue, or PR URL (e.g. `https://allfather.dev/pallets/flask/issues/123` or `https://allfather.dev/pallets/flask/pull/456`) to open live bug localization or PR blast-radius analysis directly in the browser.
+Drop-in web shortcuts: replace `github.com` with `allfather.dev` on any GitHub repo, issue, or PR URL (e.g. `https://allfather.dev/pallets/flask/issues/123` or `https://allfather.dev/pallets/flask/pull/456`), or click **Local daemon** on `allfather.dev/search` to connect directly to a local `allfather serve --watch` instance with zero upload.
 
 ## GitHub Action
 
@@ -518,12 +525,15 @@ Per issue, with gold set *G* and ranked list *R*:
 ```
 src/allfather/
   repos.py                    blobless mirrors, batch blob reader, bulk missing-blob fetch
-  local.py                    offline incremental local engine, dual-mode search, diff impact, reranker & watcher
-  mcp.py                      zero-dependency 9-tool stdio MCP server
-  git_intel.py                local Git co-change partners, companion test discovery, working-tree/ref diffs
-  cli.py                      CLI entry point (locate, query, refs, cochange, impact, inspect, probe, mcp, eval)
-  parsing/python_symbols.py   Tree-sitter Python symbols (qualified names, spans, nesting), call sites
-  parsing/symbols.py          6-language Tree-sitter symbols, call sites, imports, and comment-immune references
+  local.py                    offline incremental engine, parallel cold parse, snapshot cache, Epzero/trigram, reranker & watcher
+  daemon.py                   persistent multi-repo localhost HTTP daemon, auto-discovery registry, strict CORS for allfather.dev
+  init_setup.py               1-command MCP & agent rules configurator (Claude Code, Cursor, VS Code, Codex, Windsurf)
+  mcp.py                      zero-dependency 10-tool stdio MCP server (including token-budgeted get_context_pack)
+  git_intel.py                local Git co-change partners, companion test discovery, similar past commits, working-tree/ref diffs
+  cli.py                      CLI entry point (init, doctor, locate, query, refs, cochange, impact, inspect, probe, serve, mcp, benchmark-repo, eval)
+  parsing/python_symbols.py   thread-safe Tree-sitter Python symbols (qualified names, spans, nesting), call sites
+  parsing/symbols.py          thread-safe 6-language Tree-sitter symbols, call sites, imports, and comment-immune references
+  parsing/tier2_ast.py        optional Tree-sitter AST upgrade for Tier-2 C/C++, C#, Ruby, and PHP (`allfather[languages]`)
   parsing/universal.py        3-tier universal parser (45+ Tier-2 languages + Tier-3 fallback + universal tracebacks)
   diagnosis/probes.py         read-only deterministic diagnostic probe DSL (AST, call-site, branch-guard, regex)
   index/chunker.py            single-pass file -> retrieval-unit chunks with outgoing calls across all languages
@@ -531,6 +541,9 @@ src/allfather/
   index/store.py              SQLite analysis cache keyed by blob id + source-code fingerprint
   search/tokenize.py          naive vs identifier-aware tokenizers
   search/bm25.py              vocabulary, precomputed-weight sparse BM25, top-k
+  search/trigram.py           Zoekt-style character trigram inverted index for fast literal & /regex/ code search
+  search/epzero_index.py      optional Epzero (epzero.dev) C++20 HNSW & MultiVectorIndex backend (`allfather[epzero]`)
+  search/onnx_dense.py        optional zero-PyTorch ONNX Runtime dense code embedder (`allfather[onnx]`)
   search/graph.py             one-hop call-graph expansion
   search/dense.py             embedding store, length-bucketed encoder, exact search, fusion
   search/dense_train.py       embedding-model fine-tuning on bug reports (tried, not adopted)
@@ -552,25 +565,33 @@ src/allfather/
   rank/cross_encoder.py       LLM reranker with shared-prefix KV caching
   rank/ce_train.py            LoRA fine-tuning with a listwise loss over hard negatives
   rank/ce_tune.py             reranker depth and blend weights on held-out training issues
+  rank/listwise.py            opt-in Stage-4 BYOK / Ollama / vLLM listwise call-graph cluster reranker
   rank/browser.py             the website's ranker features, pools and tree predictions
-extensions/vscode/            zero-dependency VS Code & Cursor extension wrapping the MCP server and CLI
-scripts/                      browser ranker training and export, site data, wheel asset staging, preview image
+contrib/nvim/                 Neovim Telescope / fzf-lua / quickfix plugin (`allfather.lua`)
+extensions/vscode/            zero-dependency VS Code & Cursor extension wrapping the 10-tool MCP server and CLI
+Formula/                      Homebrew formula template (`allfather.rb`)
+scripts/                      browser ranker training and export, site data, wheel asset staging, PACE evals
   build_wheel_assets.py       stages offline model assets for self-contained PyPI / uvx wheel builds
+  export_onnx_dense.py        1-command INT8 ONNX dense code embedder exporter
+  tier2_benchmark.py          empirical Tier-2 benchmark & Platt calibration (C++, C#, Ruby, PHP, Kotlin)
+  pace_train_universal_ce.py  universal 11-language LoRA fine-tuning on strictly disjoint repos
+  pace_listwise_eval.py       resumable Stage-4 listwise call-graph reranker evaluator on vLLM
+  pace_anchoring_eval.py      ADR 0038 Track A 4-condition retrieval-anchoring agent evaluator
   fresh_set.py                fresh-2026: mining, vetting and sealing post-cutoff bugs
   frontier.py                 runs every compared system (Codex, Claude Code, Gemini, vLLM, SweRank)
   open_agent.py               the read-only agent harness for open-weight models
   fresh_analysis.py           the pre-registered analysis: paired tests, intervals, escalation
   paper_tables.py             the paper's tables, figures and numbers from the run records
   lca_bug_localization.py     Allfather on Long Code Arena
-cluster/                      Slurm jobs for PACE: reranker training, vLLM models, SweRank
+cluster/                      Slurm jobs for PACE (`submit_all.sh`, reranker training, vLLM models, Tier-2 GPU/CPU)
 deploy/                       Cloudflare Worker config and the Modal GPU reranker
-docs/paper/                   the paper draft (LaTeX)
+docs/                         complete documentation hub (`docs/README.md`), CLI/MCP guide, ADRs, paper draft
 web/                          the website: engine/ (universal TS port, callgraph, filters), worker/, pages/, e2e/
 proxy/                        Cloudflare Worker relay for repository archives
 tests/                        pytest, including Python/TypeScript parity (tests/js/)
 data/                         committed ground truth and the SWE-rebench project sample
-benchmarks/                   batching throughput; query-time breakdown and exact vs HNSW
-docs/decisions/               why things are the way they are
+benchmarks/                   batching throughput, query-time breakdown, and Epzero ANN vs exact scale benchmark
+docs/decisions/               why things are the way they are (38 ADRs)
 ```
 
 ## Design decisions
@@ -594,7 +615,7 @@ docs/decisions/               why things are the way they are
 17. [When the holdout is spent, and a separate set for the contamination study](docs/decisions/0017-holdout-freeze-and-contamination-set.md)
 18. [Put the file path in the text that is embedded](docs/decisions/0018-file-path-in-embedded-text.md)
 19. [Train the rankers on 120 more projects](docs/decisions/0019-more-ranker-training-data.md)
-20. [allfather-max, lever 1: a larger reranker trained on more data](docs/decisions/0020-allfather-max-larger-reranker.md)
+20. [allfather-max, lever 1: a larger reranker trained on more data](docs/decisions/0020-odin-max-larger-reranker.md)
 21. [The fine-tuned reranker on a GPU server for the website](docs/decisions/0021-website-server-reranker.md)
 22. [Counting searches and asking "right place?" on the website](docs/decisions/0022-website-feedback.md)
 23. [Live accuracy on bugs fixed this week](docs/decisions/0023-live-accuracy.md)
@@ -631,21 +652,21 @@ Implement `retrieve(query, level, k) -> list[str]`, returning file paths for `le
 | 7 | Fine-tuned cross-encoder reranking, shared-prefix KV cache | done (ADR 0007) |
 | 9 | In-browser rankers trained on 131 projects, static-embedding semantic index | done (ADR 0010, 0011) |
 | 10 | The fine-tuned reranker for the website on a GPU server | done (ADR 0021, 0026, 0034): one adapter for all six languages, off by default |
-| 11 | Universal language support (Tier-1 Tree-sitter in 6 languages + Tier-2 45+ languages + Tier-3 fallback) | done (ADR 0025, ADR 0038); empirical Tier-2 calibration benchmarks planned |
+| 11 | Universal language support (Tier-1 Tree-sitter in 6 languages + Tier-2 45+ languages + optional Tier-2 AST + Tier-3 fallback) | done (ADR 0025, ADR 0038); empirical PACE Tier-2 benchmark archived (90.3% file hit@10 / 82.8% function hit@10, `results/research/tier2_gpu_*.json`) |
 | 12 | Live accuracy on bugs fixed each week | running (ADR 0023) |
 | 13 | fresh-2026: 580 bugs reported August to November 2026, Allfather against SweRank, frontier models and coding agents | scored with inventory-based matching (ADR 0033, 0037); human-reviewed answer keys in progress |
 | 14 | A public leaderboard entry: Long Code Arena bug localization, Python and Java | first version scored (F1 0.401), not submitted (ADR 0035) |
 | 15 | A GPU reranker that reads the whole report | tested, not adopted (ADR 0036) |
-| 16 | Local CLI, 9-tool MCP server, Git co-change & diff impact, client PAT & live folders, VS Code extension | done (ADR 0038) |
-| 8 | LLM listwise reranking of the top 10 (needs an API model) | next |
-| 5 | Persistent on-disk SQLite index, incremental sync, and native OS file watcher (`watchfiles`) | done (ADR 0038) |
+| 16 | Local CLI, 10-tool MCP server, Epzero ANN, trigram search, multi-repo daemon & browser bridge, Git co-change & diff impact, VS Code & Neovim plugins | done (ADR 0038) |
+| 8 | Opt-in Stage-4 listwise call-graph cluster reranker (BYOK / Ollama / vLLM) | shipped (`rank/listwise.py`); PACE vLLM paired evaluation running |
+| 5 | Persistent on-disk SQLite + compiled snapshot cache, parallel cold indexing, and native OS file watcher (`watchfiles`) | done (ADR 0038) |
 
 What would move the numbers further, in expected order of impact. Each is developed on training data and measured on a new set of bugs sealed before it runs:
 
 1. **Ranking first, not just top 10.** Frontier agents put a changed function first far more often than Allfather does. A model reading Allfather's top 10, an open model on the GPU server or an agent starting from Allfather's shortlist, targets exactly that, and the cascade already reduces each bug to a few candidates.
 2. **More of the right candidates.** On reports that name neither a function nor a file, the browser's small static embeddings carry the search; a stronger embedding model on the GPU tier and more training bugs outside Python (Java and TypeScript trail Python by about 10 points) should raise recall before the reranker starts.
 3. **Naming the right number of files.** A count chosen from Allfather's own confidence, instead of a fixed one, for set-scored leaderboards such as Long Code Arena.
-4. **A bigger reranker base model.** I adopted a 4B LoRA reranker for allfather-max: first place +6 points, top 10 unchanged ([ADR 0020](docs/decisions/0020-allfather-max-larger-reranker.md)); the 8B base is next. More epochs, LTR-mined negatives and a two-adapter ensemble were tried earlier and kept ([ADR 0007](docs/decisions/0007-fine-tuned-cross-encoder.md)). Fine-tuning the embedding model was tried and did not help.
+4. **A bigger reranker base model.** I adopted a 4B LoRA reranker for allfather-max: first place +6 points, top 10 unchanged ([ADR 0020](docs/decisions/0020-odin-max-larger-reranker.md)); the 8B base is next. More epochs, LTR-mined negatives and a two-adapter ensemble were tried earlier and kept ([ADR 0007](docs/decisions/0007-fine-tuned-cross-encoder.md)). Fine-tuning the embedding model was tried and did not help.
 
 Tried recently and not adopted: distilling the two-adapter reranker into one (better on validation, MRR 0.634 vs 0.623, but file hit@1 fell 0.690 → 0.660 on Lite, p = 0.049, so I kept the two adapters), and a learned query projection for the static embeddings (semantic-only MRR 0.287 → 0.220 on held-out projects). The website's *How it works* page lists every result that did and didn't work.
 

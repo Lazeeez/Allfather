@@ -154,3 +154,7 @@ ADR 0036 adds two candidates that read up to 2,048 tokens of the report. `A-read
 sbatch --array=0-4 --gres=gpu:l40s:1 --time=4:00:00 --export=ALL,CANDIDATE=A-read2048 cluster/ce_multilang/fold.sbatch
 sbatch --array=0-4 --gres=gpu:l40s:1 --time=16:00:00 --export=ALL,CANDIDATE=L cluster/ce_multilang/fold.sbatch
 ```
+
+## Parallel Research Suite (2026-12)
+
+For the active parallel PACE-ICE research jobs — zero-shot Tier-2 GPU reranking (`tier2_gpu_rerank.sbatch`), universal multi-language cross-encoder training (`train_universal_ce.sbatch`), Stage-4 vLLM listwise reranking (`listwise_vllm.sbatch`), and anchoring ablations (`anchoring_agent.sbatch`) — see [`cluster/research/README.md`](research/README.md). Note that PACE-ICE requires lowercase GPU GRES names (`gpu:a100:1`, `gpu:l40s:1`, `gpu:h100:1`, `gpu:h200:1`) and enforces a 16-hour walltime limit on `ice-gpu` / `coc-gpu`.

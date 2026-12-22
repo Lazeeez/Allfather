@@ -64,7 +64,7 @@ Reading the data: `npx wrangler d1 execute odin --remote --command "SELECT repo,
 
 In Git Bash on Windows, prefix the build with `MSYS_NO_PATHCONV=1`: without it the shell rewrites `/relay` into a Windows path and the site silently falls back to GitHub's API.
 
-The build writes `dist/_headers` (content security policy, cross-origin isolation, caching of hashed assets). Cloudflare applies it to every static response.
+The build writes `dist/_headers` (content security policy, cross-origin isolation, caching of hashed assets). Cloudflare applies it to every static response. Since 2026-12, the CSP `connect-src` also permits `http://127.0.0.1:*` and `http://localhost:*` so the web UI's optional **Local Daemon Bridge** can query a developer's local `allfather serve` daemon directly without leaving the machine (see [Local CLI & MCP Guide](local-cli-and-mcp.md)).
 
 ## The account
 

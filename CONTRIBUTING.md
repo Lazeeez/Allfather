@@ -5,9 +5,14 @@ Issues and pull requests are welcome. A bug report is most useful with the repos
 ## Setup
 
 ```sh
-uv sync                    # the engine; add --extra dense for embeddings and the reranker
-cd web && npm ci           # the website (Node 24)
+uv sync                                     # core offline engine
+uv sync --extra watch --extra epzero        # native watcher + Epzero C++20 HNSW ANN
+uv sync --extra languages                   # optional Tree-sitter AST for C++, C#, Ruby, PHP
+uv sync --extra dense                       # PyTorch GPU embeddings & cross-encoder reranker
+cd web && npm ci                            # the website (Node 24)
 ```
+
+See [docs/README.md](docs/README.md) for the complete documentation index.
 
 ## Before opening a pull request
 

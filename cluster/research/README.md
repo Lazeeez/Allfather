@@ -1,6 +1,32 @@
 # PACE research jobs
 
-Latest job: [SweRank membership audit 7056950 is complete and locally verified](../../docs/research-swerank-membership-results-7056950.md).
+## Active Parallel Research Suite (2026-12)
+
+All current jobs run strictly inside node-local `$TMPDIR` (zero large writes to shared scratch), stage Hugging Face models via `cluster/stage_models.sh`, and copy only bounded JSON/JSONL artifacts to `$HOME/pace-results/`.
+
+### Quick Launch (PACE-ICE `coc` / `coc-ice`)
+
+```bash
+bash cluster/preflight.sh
+bash cluster/research/submit_all.sh --dry-run    # preview Slurm commands
+bash cluster/research/submit_all.sh              # launch listwise + anchoring + tier2 simultaneously
+bash cluster/research/submit_all.sh --gpu-only   # launch only the two GPU vLLM jobs
+```
+
+| Script | Resource | Purpose & Latest Verified Result |
+|---|---|---|
+| `submit_all.sh` | Master launcher | Reads `cluster/site.env` (`SLURM_ACCOUNT`, `SLURM_QOS`, `GPU_TYPE`), submits jobs in parallel (`--dry-run`, `--gpu-only`, `--with-ce4b`) |
+| `tier2_calibration.sbatch` | `ice-cpu` (8 CPU, ~7m) | Zero-shot Tier-2 benchmark & Platt calibration on C++, C#, Ruby, PHP, Kotlin (`7867662` → `7871558`: File Hit@10 80.5% → 85.0%, C++ Function Hit@10 50.0% → 75.0%) |
+| `tier2_gpu_rerank.sbatch` | `coc-gpu` A100/L40S (~9m) | Full-cascade Tier-2 (`allfather[languages]` Tree-sitter AST + `jina-code-embeddings-0.5b` + Qwen3-Reranker): **`7875249` achieved 90.3% File Hit@10** (PHP 100%, Kotlin 94.1%, Ruby 91.3%, C# 87.5%, C++ 81.0%); **`7875246` (`ce_universal`) achieved 82.8% Function Hit@10 / 0.631 MRR / 46.2% All@10** |
+| `train_universal_ce.sbatch` | `coc-gpu` A100/L40S (~15m) | Mines hard negatives from strictly disjoint Tier-2 repos + trains universal 11-language LoRA (`ce_universal`, job `7874780`) |
+| `listwise_vllm.sbatch` | `ice-gpu` H100/H200 | Resumable Stage-4 listwise call-graph cluster reranker via node-local vLLM on `data/fresh-full/gold.jsonl` |
+| `anchoring_agent.sbatch` | `ice-gpu` H100/H200 | ADR 0038 Track A 4-condition retrieval-anchoring agent study (`none`, `raw_tool`, `calibrated_tool`, `calibrated_probe_tool`) |
+
+---
+
+## Historical November 2026 Audit Jobs
+
+Latest Nov 2026 audit job: [SweRank membership audit 7056950 is complete and locally verified](../../docs/research-swerank-membership-results-7056950.md).
 Every saved and recovered ID is present in the retained exports; duplicate IDs remain
 explicit. No models were rerun or downloaded. No repeat PACE job is requested for this
 check. The [submission commands](../../docs/research-swerank-membership.md) are now
