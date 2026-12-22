@@ -38,20 +38,28 @@ jobs:
 
       - name: Generate SHA256 checksums for Homebrew & Release
         run: |
-          cd dist
-          sha256sum allfather-*.tar.gz allfather-*.whl > SHA256SUMS.txt
+          (cd dist && sha256sum allfather-*.tar.gz allfather-*.whl) > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
         with:
           name: dist
-          path: dist/
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checksums
+          path: SHA256SUMS.txt
 
   publish-pypi:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     environment: pypi
+    permissions:
+      id-token: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -67,11 +75,18 @@ jobs:
     needs: [build, publish-pypi]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist/
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: checksums
+          path: .
 
       - name: Create GitHub Release with wheel, sdist, and SHA256SUMS
         uses: softprops/action-gh-release@v2
@@ -80,4 +95,4 @@ jobs:
           files: |
             dist/allfather-*.whl
             dist/allfather-*.tar.gz
-            dist/SHA256SUMS.txt
+            SHA256SUMS.txt
