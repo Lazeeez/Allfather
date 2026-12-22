@@ -2,8 +2,8 @@
 #SBATCH --job-name=allfather-anchoring
 #SBATCH --gres=gpu:h100:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
-#SBATCH --time=12:00:00
+#SBATCH --mem=128G
+#SBATCH --time=07:30:00
 #SBATCH --output=runs/anchoring_%j.log
 # PACE ADR 0038 Track A: 4-condition Calibrated Localizer-as-Agent-Tool & Anchoring study.
 set -euo pipefail
@@ -38,7 +38,7 @@ SERVER=$!
 cleanup() {
   kill "$SERVER" 2>/dev/null || true
   cp -f "$WORK/out/"*.json "$WORK/out/"*.jsonl "$OUT_DIR/" 2>/dev/null || true
-  [ -f "$VLLM_LOG" ] && tail -n 100 "$VLLM_LOG" > "$OUT_DIR/vllm_tail.log" 2>/dev/null || true
+  [ -f "$VLLM_LOG" ] && tail -n 300 "$VLLM_LOG" > "$OUT_DIR/vllm_tail.log" 2>/dev/null || true
   rm -rf "$WORK" "${HF_HOME:-}"
 }
 trap cleanup EXIT

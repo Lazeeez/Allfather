@@ -2,8 +2,8 @@
 #SBATCH --job-name=allfather-listwise
 #SBATCH --gres=gpu:h100:1
 #SBATCH --cpus-per-task=8
-#SBATCH --mem=64G
-#SBATCH --time=08:00:00
+#SBATCH --mem=128G
+#SBATCH --time=07:30:00
 #SBATCH --output=runs/listwise_%j.log
 # PACE Stage-4 Listwise Call-Graph Cluster Reranker on vLLM (node-local $TMPDIR).
 set -euo pipefail
@@ -37,7 +37,7 @@ cleanup() {
   kill "$SERVER" 2>/dev/null || true
   cp -f "$WORK/out/summary.json" "$OUT_DIR/" 2>/dev/null || true
   cp -f "$WORK/out/predictions.jsonl" "$OUT_DIR/" 2>/dev/null || true
-  [ -f "$VLLM_LOG" ] && tail -n 100 "$VLLM_LOG" > "$OUT_DIR/vllm_tail.log" 2>/dev/null || true
+  [ -f "$VLLM_LOG" ] && tail -n 300 "$VLLM_LOG" > "$OUT_DIR/vllm_tail.log" 2>/dev/null || true
   rm -rf "$WORK" "${HF_HOME:-}"
 }
 trap cleanup EXIT
