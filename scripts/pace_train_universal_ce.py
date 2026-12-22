@@ -184,6 +184,7 @@ def main() -> int:
             args.out / "eval",
             rerank_adapter=adapter_dir,
             rerank_depth=80,
+            use_dense=True,
             cluster=True,
         )
     summary["elapsed_s"] = round(time.perf_counter() - t0, 1)

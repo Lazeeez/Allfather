@@ -1049,6 +1049,8 @@ class LocalEngine:
     rerank_adapter: Path | None = None
     rerank_depth: int = 50
     onnx_model: Path | None = None
+    dense_encoder: Any = None
+    dense_cache: dict[bytes, np.ndarray] = field(default_factory=dict, repr=False)
     ann: str = field(default_factory=default_ann_mode)
     ann_threshold: int = field(default_factory=default_ann_threshold)
     ann_recall: float = 0.98
@@ -1653,6 +1655,31 @@ class LocalEngine:
                         sem[i] = float(0.5 * sem[i] + 0.5 * float(v @ oq[0]))
                         title_sem[i] = float(0.5 * title_sem[i] + 0.5 * float(v @ oq[1]))
 
+        # Full-repo contextual neural dense Stage-1 retrieval (e.g. jina-code-embeddings-0.5b)
+        if self.dense_encoder is not None and view.units:
+            missing_keys: list[bytes] = []
+            missing_texts: list[str] = []
+            seen_missing: set[bytes] = set()
+            for u in view.units:
+                if u.key not in self.dense_cache and u.key not in seen_missing:
+                    seen_missing.add(u.key)
+                    missing_keys.append(u.key)
+                    missing_texts.append(f"{u.path}::{u.qualname}\n{u.text}")
+            if missing_keys:
+                d_vecs = self.dense_encoder.encode_documents(missing_texts)
+                for key, vec in zip(missing_keys, d_vecs, strict=True):
+                    self.dense_cache[key] = np.asarray(vec, dtype=np.float16)
+            d_mat = np.vstack([self.dense_cache[u.key] for u in view.units]).astype(np.float32)
+            dq = np.asarray(self.dense_encoder.encode_query(query), dtype=np.float32).reshape(-1)
+            dt = np.asarray(self.dense_encoder.encode_query(title), dtype=np.float32).reshape(-1)
+            d_sem = (d_mat @ dq).astype(np.float32)
+            d_tsem = (d_mat @ dt).astype(np.float32)
+            if sem is None or title_sem is None:
+                sem, title_sem = d_sem, d_tsem
+            else:
+                sem = (0.25 * sem + 0.75 * d_sem).astype(np.float32)
+                title_sem = (0.25 * title_sem + 0.75 * d_tsem).astype(np.float32)
+
         multilang = bool(self._ranker and self._ranker.get("meta", {}).get("multilang", True))
         mentions = _enrich_universal_mentions(Mentions.parse(query, multilang=multilang), query)
 
@@ -1661,6 +1688,11 @@ class LocalEngine:
             and "semantic" in self._ranker
             and sem is not None
             and title_sem is not None
+        )
+        wide_budgets = (
+            {"bm25": 150, "title": 30, "code": 30, "files": 10, "sem": 100, "title_sem": 40}
+            if (self.dense_encoder is not None or self.rerank_adapter is not None)
+            else None
         )
         rows, X = extract(
             view,
@@ -1671,6 +1703,7 @@ class LocalEngine:
             view.names,
             sem if use_semantic_stage else None,
             title_sem if use_semantic_stage else None,
+            budgets=wide_budgets,
         )
 
         if self._ranker is not None and len(rows):
@@ -1697,9 +1730,43 @@ class LocalEngine:
             if ce is not None and len(order) >= 2:
                 head_n = min(self.rerank_depth, len(order))
                 head_positions = [int(p) for p in order[:head_n]]
+                # Pre-rerank cluster expansion: include 1-hop call/import siblings of top-3
+                # in the Stage-3 pool BEFORE scoring so Qwen3-Reranker judges them without evicting top-10.
+                if cluster and len(order) > head_n:
+                    row_to_pos = {int(r): p for p, r in enumerate(rows)}
+                    head_set = set(head_positions)
+                    extra_pos: list[int] = []
+                    for anchor_p in head_positions[:3]:
+                        anchor_row = int(rows[anchor_p])
+                        for nr in list(view.graph.getrow(anchor_row).indices) + list(
+                            view.graph_csc.getcol(anchor_row).indices
+                        ):
+                            p = row_to_pos.get(int(nr))
+                            if p is not None and p not in head_set and p not in extra_pos:
+                                extra_pos.append(p)
+                                if len(extra_pos) >= 12:
+                                    break
+                        if len(extra_pos) >= 12:
+                            break
+                    if extra_pos:
+                        head_positions.extend(extra_pos)
+                        rest_order = [int(p) for p in order if int(p) not in set(head_positions)]
+                        order = np.array(head_positions + rest_order, dtype=order.dtype)
+                        head_n = len(head_positions)
+
+                use_path_prefix = (
+                    self.rerank_adapter is not None
+                    and "universal" in str(self.rerank_adapter).lower()
+                )
                 docs = [
-                    f"{view.units[int(rows[p])].path}::{view.units[int(rows[p])].qualname}\n"
-                    f"{view.units[int(rows[p])].text}"
+                    (
+                        f"{view.units[int(rows[p])].path}::{view.units[int(rows[p])].qualname}\n"
+                        f"{view.units[int(rows[p])].text}"
+                        if use_path_prefix
+                        else _unit_text(
+                            view.units[int(rows[p])].qualname, view.units[int(rows[p])].text
+                        )
+                    )
                     for p in head_positions
                 ]
                 ce_scores = ce.score(query, docs)
@@ -1713,7 +1780,7 @@ class LocalEngine:
                 weight = 1.0 if py_share > 0.5 else 2.0
                 order = _blend_ce(order, ce_scores, head_n, weight)
                 stage_name = "rerank"
-            if cluster and len(order) >= 5:
+            elif cluster and len(order) >= 5:
                 # Deterministic multi-file cluster expansion: promote tightly coupled call/import/co-change
                 # siblings of top-1 from the candidate pool into the top-10 shortlist.
                 anchor_row = int(rows[order[0]])

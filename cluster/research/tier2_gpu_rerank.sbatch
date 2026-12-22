@@ -20,7 +20,7 @@ mkdir -p "$OUT_DIR" "$WORK/out"
 export HF_CLI="$(command -v "$REPO/.venv/bin/hf" || command -v hf)"
 . "$REPO/cluster/stage_models.sh"
 nvidia-smi -L
-stage_models "Qwen/Qwen3-Reranker-0.6B"
+stage_models "jinaai/jina-code-embeddings-0.5b" "Qwen/Qwen3-Reranker-0.6B"
 
 cleanup() {
   cp -f "$WORK/out/"*.json "$WORK/out/"*.jsonl "$OUT_DIR/" 2>/dev/null || true
@@ -34,6 +34,7 @@ cd "$REPO"
   --out "$WORK/out" \
   --work-dir "$WORK" \
   --per-repo "${PER_REPO:-12}" \
+  --dense \
   --rerank \
   --rerank-depth "${RERANK_DEPTH:-80}" \
   --cluster

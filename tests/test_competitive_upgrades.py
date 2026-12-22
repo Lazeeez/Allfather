@@ -777,7 +777,32 @@ def test_stage3_ce_propagates_to_files_and_csharp_recall_upgrades(tmp_path: Path
         "}\n",
         encoding="utf-8",
     )
-    eng = LocalEngine(tmp_path, assets_dir=ASSETS, persist_cache=False, rerank_adapter=tmp_path)
+
+    class _FakeDense:
+        name = "fake-dense"
+        dim = 4
+
+        def encode_documents(self, texts: list[str]) -> np.ndarray:
+            return np.array(
+                [
+                    [1.0, 0.0, 0.0, 0.0] if "TypeMapPlanBuilder" in t else [0.0, 1.0, 0.0, 0.0]
+                    for t in texts
+                ],
+                dtype=np.float32,
+            )
+
+        def encode_query(self, text: str) -> np.ndarray:
+            return np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+
+    univ_dir = tmp_path / "ce_universal"
+    univ_dir.mkdir()
+    eng = LocalEngine(
+        tmp_path,
+        assets_dir=ASSETS,
+        persist_cache=False,
+        rerank_adapter=univ_dir,
+        dense_encoder=_FakeDense(),
+    )
     view, _ = eng.sync()
     assert "src/Execution/TypeMapPlanBuilder.cs" in view.imports_by_file["src/Mapper.cs"]
 
@@ -792,10 +817,11 @@ def test_stage3_ce_propagates_to_files_and_csharp_recall_upgrades(tmp_path: Path
 
     eng._ce = _FakeCE()
     eng._ce_loaded = True
-    loc = eng.locate("IMapper fails to validate plan summary")
+    loc = eng.locate("IMapper fails to validate plan summary", cluster=True)
     assert loc.stage == "rerank"
     assert any(d.startswith("src/") for d in seen_docs)
     assert loc.files[0].path == "src/Execution/TypeMapPlanBuilder.cs"
+    assert len(eng.dense_cache) == len(view.units)
 
     # 4. Universal CE sbatch LF check
     univ_sbatch = (ROOT / "cluster" / "research" / "train_universal_ce.sbatch").read_bytes()

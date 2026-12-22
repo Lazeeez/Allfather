@@ -193,7 +193,8 @@ def evaluate_tier2(
     out_dir: Path,
     *,
     rerank_adapter: Path | None = None,
-    rerank_depth: int = 50,
+    rerank_depth: int = 80,
+    use_dense: bool = False,
     cluster: bool = False,
     boost_history: bool = False,
 ) -> dict[str, Any]:
@@ -204,9 +205,22 @@ def evaluate_tier2(
     fn_scores_all: list[QueryScore] = []
     file_scores_all: list[QueryScore] = []
     by_lang: dict[str, list[QueryScore]] = defaultdict(list)
+    by_lang_file: dict[str, list[QueryScore]] = defaultdict(list)
     cal_probs: list[float] = []
     cal_labels: list[int] = []
     pred_path = out_dir / "tier2_predictions.jsonl"
+
+    dense_enc = None
+    dense_cache: dict[bytes, np.ndarray] = {}
+    if use_dense:
+        from allfather.search.dense import SentenceEncoder
+
+        dense_enc = SentenceEncoder()
+    shared_ce = None
+    if rerank_adapter is not None:
+        from allfather.rank.cross_encoder import CrossEncoder
+
+        shared_ce = CrossEncoder(adapter=rerank_adapter)
 
     with pred_path.open("w", encoding="utf-8") as fh:
         for bug in bugs:
@@ -237,7 +251,12 @@ def evaluate_tier2(
                 persist_cache=False,
                 rerank_adapter=rerank_adapter,
                 rerank_depth=rerank_depth,
+                dense_encoder=dense_enc,
+                dense_cache=dense_cache,
             )
+            if shared_ce is not None:
+                eng._ce = shared_ce
+                eng._ce_loaded = True
             loc = eng.locate(
                 str(bug["text"]),
                 top_k_results=10,
@@ -252,6 +271,7 @@ def evaluate_tier2(
             fn_scores_all.append(fn_sc)
             file_scores_all.append(fl_sc)
             by_lang[str(bug["language"])].append(fn_sc)
+            by_lang_file[str(bug["language"])].append(fl_sc)
             raw_p = (
                 loc.diagnostics.raw_confidence
                 if loc.diagnostics.raw_confidence is not None
@@ -279,12 +299,16 @@ def evaluate_tier2(
     summary = {
         "n": len(fn_scores_all),
         "tier2_ast_grammars": tier2_ast.installed_tier2_grammars(),
+        "dense_model": getattr(dense_enc, "name", None),
         "rerank_adapter": str(rerank_adapter) if rerank_adapter else None,
         "cluster": cluster,
         "boost_history": boost_history,
         "overall_function": aggregate(fn_scores_all, ks) if fn_scores_all else {},
         "overall_file": aggregate(file_scores_all, ks) if file_scores_all else {},
         "by_language": {lang: aggregate(sc, ks) for lang, sc in sorted(by_lang.items()) if sc},
+        "by_language_file": {
+            lang: aggregate(sc, ks) for lang, sc in sorted(by_lang_file.items()) if sc
+        },
         "tier2_calibration": fit_platt_calibration(cal_probs, cal_labels),
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -307,7 +331,12 @@ def main() -> int:
     ap.add_argument("--rerank-adapter", type=Path, help="Explicit LoRA adapter path")
     ap.add_argument("--rerank-depth", type=int, default=80)
     ap.add_argument(
-        "--cluster", action="store_true", help="Enable deterministic multi-file cluster expansion"
+        "--dense",
+        action="store_true",
+        help="Enable full-repo contextual dense Stage-1 retrieval (jina-code-embeddings-0.5b)",
+    )
+    ap.add_argument(
+        "--cluster", action="store_true", help="Enable pre-rerank call/import cluster expansion"
     )
     ap.add_argument(
         "--boost-history", action="store_true", help="Enable historical fix-commit prior"
@@ -335,6 +364,7 @@ def main() -> int:
         args.out,
         rerank_adapter=adapter,
         rerank_depth=args.rerank_depth,
+        use_dense=args.dense,
         cluster=args.cluster,
         boost_history=args.boost_history,
     )
