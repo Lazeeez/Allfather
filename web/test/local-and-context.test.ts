@@ -4,7 +4,7 @@ import { unitCounts } from "../src/engine/bm25.ts";
 import { buildCallGraph } from "../src/engine/callgraph.ts";
 import { confidenceFeatures } from "../src/engine/confidence.ts";
 import { parseBrowserQuery, unitMatchesFilter } from "../src/engine/filters.ts";
-import { buildContextPack } from "../src/lib/contextPack.ts";
+import { buildAiFixPrompt, buildContextPack, buildGithubComment } from "../src/lib/contextPack.ts";
 import type { Unit } from "../src/engine/types.ts";
 
 const fakeParsing: Parsing = {
@@ -81,6 +81,52 @@ describe("buildContextPack", () => {
     expect(md).toContain("`src/auth.py:10-12`");
     expect(md).toContain("Words shared with the issue (+1.15)");
     expect(md).toContain("## Top Candidate Files");
+
+    const prompt = buildAiFixPrompt({
+      info: { repo: "psf/requests", branch: "main", scope: null, via: "archive", files: 40, units: 300, sha: "abc1234" },
+      query: "Redirect drops Authorization header when switching hosts across domains in auth.py",
+      stage: "semantic",
+      confidence: 0.85,
+      hits: [
+        {
+          id: "src/auth.py::strip_auth",
+          path: "src/auth.py",
+          qualname: "strip_auth",
+          kind: "function",
+          line: 10,
+          text: "def strip_auth(headers):\n    return headers\n",
+          score: 2.1,
+          bm25: 4.5,
+          semantic: 0.61,
+          reasons: ["named in issue"],
+        },
+      ],
+    });
+    expect(prompt).toContain("Identify the root cause");
+    expect(prompt).toContain("HIGH (~85%");
+
+    const comment = buildGithubComment({
+      info: { repo: "psf/requests", branch: "main", scope: null, via: "archive", files: 40, units: 300, sha: "abc1234" },
+      query: "Redirect drops Authorization header when switching hosts across domains in auth.py",
+      stage: "semantic",
+      confidence: 0.85,
+      hits: [
+        {
+          id: "src/auth.py::strip_auth",
+          path: "src/auth.py",
+          qualname: "strip_auth",
+          kind: "function",
+          line: 10,
+          text: "def strip_auth(headers):\n    return headers\n",
+          score: 2.1,
+          bm25: 4.5,
+          semantic: 0.61,
+          reasons: ["named in issue"],
+        },
+      ],
+    });
+    expect(comment).toContain("| 1 | `strip_auth` |");
+    expect(comment).toContain("https://github.com/psf/requests/blob/abc1234/src/auth.py#L10");
   });
 });
 

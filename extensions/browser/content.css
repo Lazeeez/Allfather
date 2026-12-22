@@ -1,0 +1,22 @@
+.allfather-gh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(217, 169, 58, 0.55);
+  background: rgba(217, 169, 58, 0.14);
+  color: inherit !important;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+  text-decoration: none !important;
+  white-space: nowrap;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.allfather-gh-btn:hover {
+  background: rgba(217, 169, 58, 0.26);
+  border-color: rgba(217, 169, 58, 0.9);
+  transform: translateY(-1px);
+}

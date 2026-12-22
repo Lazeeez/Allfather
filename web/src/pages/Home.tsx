@@ -8,12 +8,22 @@ import { bestBrowserStage, type Lite, type Summary, stagesAt } from "../lib/data
 import showcase from "../assets/showcase.json";
 import { reducedMotion } from "../lib/motion.ts";
 import { load, save } from "../lib/storage.ts";
-import { href, navigate } from "../lib/router.ts";
+import { href, navigate, searchHref } from "../lib/router.ts";
 import { issueNumber } from "../engine/github.ts";
 import { fetchUsage, type Usage } from "../lib/feedback.ts";
 import { LiveLine, useLive } from "../components/Live.tsx";
 
 const EXAMPLES = ["pallets/flask", "axios/axios", "gin-gonic/gin", "BurntSushi/ripgrep"];
+const DEMO_REPO = "pallets/flask";
+const DEMO_QUERY = "url_for fails to build a URL for a blueprint endpoint";
+const warmed = new Set<string>();
+function warmRepo(repo: string) {
+  const proxy = import.meta.env.VITE_ARCHIVE_PROXY as string | undefined;
+  const conn = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  if (!proxy || conn?.saveData || warmed.has(repo)) return;
+  warmed.add(repo);
+  void fetch(`${proxy.replace(/\/+$/, "")}/${repo}/HEAD`, { mode: "cors", credentials: "omit" }).catch(() => {});
+}
 const SHOW_USAGE_FROM = 100;
 const SHOW_RATING_FROM = 30;
 
@@ -49,8 +59,21 @@ function QuickStart({ onType, onAim }: { onType: () => void; onAim: (target: HTM
           onFocus={(e) => onAim(e.currentTarget)} onBlur={() => onAim(null)}>Search it</button>
       </div>
       <p class="quickstart-examples">
-        or try {EXAMPLES.map((name, i) => (
-          <span key={name}>{i > 0 && (i === EXAMPLES.length - 1 ? " or " : ", ")}<a href={href("search", null, { repo: name })}>{name}</a></span>
+        or try{" "}
+        <a
+          class="demo-pill"
+          href={searchHref({ repo: DEMO_REPO }, DEMO_QUERY)}
+          onMouseEnter={() => warmRepo(DEMO_REPO)}
+          onFocus={() => warmRepo(DEMO_REPO)}
+        >
+          live bug demo ({DEMO_REPO}) →
+        </a>
+        {" · "}
+        {EXAMPLES.map((name, i) => (
+          <span key={name}>
+            {i > 0 && (i === EXAMPLES.length - 1 ? " or " : ", ")}
+            <a href={href("search", null, { repo: name })} onMouseEnter={() => warmRepo(name)} onFocus={() => warmRepo(name)}>{name}</a>
+          </span>
         ))}
         {" · "}
         <a href={href("search")}>open a local folder or daemon</a>

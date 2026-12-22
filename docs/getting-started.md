@@ -213,5 +213,6 @@ Run `allfather benchmark-repo --path . --limit 25`. It replays your repo's own r
 
 - **Full command, filter, daemon & 10-tool MCP reference:** [docs/local-cli-and-mcp.md](local-cli-and-mcp.md)
 - **VS Code & Cursor extension:** [extensions/vscode/README.md](../extensions/vscode/README.md)
+- **Chrome & Firefox GitHub extension:** [extensions/browser/README.md](../extensions/browser/README.md)
 - **Neovim plugin:** [contrib/nvim/README.md](../contrib/nvim/README.md)
 - **Complete documentation map (benchmarks, PACE cluster, all 38 ADRs):** [docs/README.md](README.md)

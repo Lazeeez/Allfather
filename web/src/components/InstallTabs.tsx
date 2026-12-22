@@ -53,7 +53,7 @@ const TABS: Snippet[] = [
       { comment: "URL shortcut: swap github.com for allfather.dev on any repo, issue, or PR", cmd: "https://allfather.dev/pallets/flask/issues/5472" },
       { comment: "Add to .github/workflows/allfather.yml", cmd: "- uses: Lazeeez/Allfather@main" },
     ],
-    note: "Comments top culprit functions on opened issues and impacted callers, forgotten co-changes, and recommended tests on pull requests.",
+    note: "Comments top culprit functions on opened issues and impacted callers, forgotten co-changes, and recommended tests on pull requests — or install our Chrome/Firefox extension (extensions/browser/) for a 1-click button on every GitHub issue & PR.",
   },
 ];
 

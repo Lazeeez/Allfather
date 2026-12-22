@@ -11,7 +11,8 @@ import { githubApi, githubUrl, issueNumber, parseRepo, prNumber } from "../engin
 import { feedbackEnabled, newSession, type QuerySource, recordSearch, recordVote } from "../lib/feedback.ts";
 import { type Results, useSearchWorker } from "../hooks/useSearchWorker.ts";
 import { highlightCode, matchedTerms } from "../lib/highlight.ts";
-import { buildContextPack } from "../lib/contextPack.ts";
+import { buildAiFixPrompt, buildContextPack, buildGithubComment, type ExportFormat } from "../lib/contextPack.ts";
+import { extractTraceback } from "../lib/traceback.ts";
 import { detectAnyLanguage } from "../engine/universal.ts";
 import { shareCard } from "../lib/shareCard.ts";
 import { useFlip } from "../lib/flip.ts";
@@ -381,7 +382,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   const [issues, setIssues] = useState<GitIssue[] | "loading" | string | null>(null);
   const [prBlast, setPrBlast] = useState<PrBlast | null>(null);
   const [copied, setCopied] = useState(false);
-  const [packCopied, setPackCopied] = useState(false);
+  const [packCopied, setPackCopied] = useState<ExportFormat | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
   const [cliCopied, setCliCopied] = useState(false);
   const [showToken, setShowToken] = useState(false);
@@ -787,20 +788,36 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     if (folderInput.current) folderInput.current.value = "";
   };
 
-  const copyContextPack = async () => {
+  const copyExport = async (format: ExportFormat) => {
     if (!info || !w.results || !w.results.hits.length) return;
-    const text = buildContextPack({
+    const payload = {
       info,
       query,
       stage: w.results.stage,
       hits: w.results.hits,
       files: w.results.files,
       confidence: w.results.confidence,
-    });
+    };
+    const text =
+      format === "prompt"
+        ? buildAiFixPrompt(payload)
+        : format === "github"
+          ? buildGithubComment(payload)
+          : buildContextPack(payload);
     if (await copyText(text)) {
-      setPackCopied(true);
-      setTimeout(() => setPackCopied(false), 1800);
+      setPackCopied(format);
+      setTimeout(() => setPackCopied((prev) => (prev === format ? null : prev)), 1800);
     }
+  };
+
+  const trace = useMemo(() => extractTraceback(query), [query]);
+  const repoFilePaths = useMemo(() => new Set((w.map ?? []).map(([p]) => p)), [w.map]);
+  const traceInRepo = (file: string, basename: string) => {
+    if (repoFilePaths.has(file)) return true;
+    for (const p of repoFilePaths) {
+      if (p.endsWith(`/${basename}`) || p === basename) return true;
+    }
+    return false;
   };
 
   const insertFilter = (token: string) => {
@@ -1111,6 +1128,27 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
                 {issueNote.url && <> <a href={issueNote.url} target="_blank" rel="noopener">open the issue on GitHub ↗</a></>}
               </p>
             )}
+            {(trace.errorType || trace.frames.length > 0) && (
+              <div class="trace-bar" role="status" aria-label="Detected stack trace">
+                <span class="trace-label">Stack trace detected</span>
+                {trace.errorType && <span class="trace-error">{trace.errorType}</span>}
+                {trace.frames.map((f) => {
+                  const matched = traceInRepo(f.file, f.basename);
+                  const filter = f.symbol ? `path:${f.basename} sym:${f.symbol.split(".").pop()}` : `path:${f.basename}`;
+                  return (
+                    <button
+                      key={`${f.file}:${f.line ?? ""}:${f.symbol ?? ""}`}
+                      type="button"
+                      class={`chip${matched ? " accent" : ""}`}
+                      title={`Filter results to ${f.file}${f.line ? `:${f.line}` : ""}${matched ? " (matched in repo)" : ""}`}
+                      onClick={() => setQuery(`${filter} ${query.trim()}`, "typed")}
+                    >
+                      {f.basename}{f.line ? `:${f.line}` : ""}{f.symbol ? ` · ${f.symbol}` : ""}{matched ? " ✓" : ""}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <div class="chips">
               {(PRESETS[info.repo] ?? []).map((ex) => <button key={ex} class="chip preset" type="button" title={ex} onClick={() => setQuery(ex, "preset")}>{ex}</button>)}
               {!isLocal && issues == null && <button class="chip accent" type="button" onClick={fetchIssues}>Use an open issue from {info.repo}</button>}
@@ -1173,9 +1211,17 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
                   </button>
                 )}
                 {w.results && w.results.hits.length > 0 && (
-                  <button class="link-btn" type="button" onClick={() => void copyContextPack()} title="Copy top candidates, calibrated confidence, and source snippets as Markdown for an AI agent or PR">
-                    {packCopied ? "Context pack copied ✓" : "Copy context pack"}
-                  </button>
+                  <>
+                    <button class="link-btn" type="button" onClick={() => void copyExport("prompt")} title="Copy a ready-to-paste bug-fix prompt for Claude, ChatGPT, or Cursor with minimal-token code snippets">
+                      {packCopied === "prompt" ? "AI prompt copied ✓" : "Copy AI prompt"}
+                    </button>
+                    <button class="link-btn" type="button" onClick={() => void copyExport("pack")} title="Copy top candidates, calibrated confidence, and source snippets as a Markdown context pack">
+                      {packCopied === "pack" ? "Context pack copied ✓" : "Copy context pack"}
+                    </button>
+                    <button class="link-btn" type="button" onClick={() => void copyExport("github")} title="Copy a concise Markdown table with clickable GitHub line links for an issue or PR comment">
+                      {packCopied === "github" ? "GH comment copied ✓" : "Copy GH comment"}
+                    </button>
+                  </>
                 )}
                 {!isPrivate && <button class="link-btn" type="button" onClick={share}>{copied ? "Link copied ✓" : "Copy link"}</button>}
                 {w.results && w.results.hits.length > 0 && (

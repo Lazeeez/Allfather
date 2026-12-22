@@ -25,6 +25,7 @@ Welcome! Every guide, runbook, benchmark table, and architecture decision record
 | [Getting Started (5-Minute Guide)](getting-started.md) | Beginner-friendly install, 6 everyday copy-paste recipes with sample outputs, optional extras chooser, and FAQ |
 | [Local CLI, Multi-Repo Daemon, Epzero ANN & 10-Tool MCP Guide](local-cli-and-mcp.md) | Full reference for `init`, `doctor`, `locate`, `query`, `refs`, `cochange`, `impact`, `inspect`, `probe`, `serve`, `benchmark-repo`, all 10 MCP tools, Epzero HNSW, trigram search, and ONNX INT8 export |
 | [VS Code & Cursor Extension](../extensions/vscode/README.md) | Step-by-step setup, Command Palette commands, settings, and MCP auto-registration |
+| [Chrome & Firefox Browser Extension](../extensions/browser/README.md) | Manifest V3 extension adding a 1-click "Find culprit (Allfather) ↗" button to every GitHub Issue, PR, and repository |
 | [Neovim Plugin](../contrib/nvim/README.md) | `lazy.nvim` & `init.lua` setup, Telescope/Quickfix support, and keymap examples |
 | [Homebrew Formula](../Formula/allfather.rb) | Ready-to-use Homebrew formula pinned to PyPI `allfather 0.2.0` |
 | [README.md](../README.md) | Project overview, 30-second quickstart, verified headline benchmarks, GitHub Action setup, and repository layout |

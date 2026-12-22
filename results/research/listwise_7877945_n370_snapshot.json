@@ -1,0 +1,81 @@
+{
+  "n": 370,
+  "status": "in_progress_snapshot_370_of_580",
+  "slurm_job_id": 7877945,
+  "baseline": {
+    "n": 370,
+    "mrr": 0.5519,
+    "recall@1": 0.2642,
+    "hit@1": 0.4568,
+    "all@1": 0.1811,
+    "recall@5": 0.4722,
+    "hit@5": 0.6838,
+    "all@5": 0.3432,
+    "recall@10": 0.5599,
+    "hit@10": 0.7324,
+    "all@10": 0.427
+  },
+  "listwise": {
+    "n": 370,
+    "mrr": 0.6401,
+    "recall@1": 0.3447,
+    "hit@1": 0.5811,
+    "all@1": 0.2432,
+    "recall@5": 0.5181,
+    "hit@5": 0.7135,
+    "all@5": 0.3892,
+    "recall@10": 0.5599,
+    "hit@10": 0.7324,
+    "all@10": 0.427
+  },
+  "adaptive_shortlist_f1": 0.3758,
+  "paired_deltas": {
+    "hit@1": {
+      "baseline": 0.4568,
+      "listwise": 0.5811,
+      "delta": 0.1243,
+      "ci95": [0.0784, 0.173],
+      "p_value": 0.0,
+      "wins": 66,
+      "losses": 20
+    },
+    "hit@5": {
+      "baseline": 0.6838,
+      "listwise": 0.7135,
+      "delta": 0.0297,
+      "ci95": [0.0054, 0.0541],
+      "p_value": 0.0347,
+      "wins": 17,
+      "losses": 6
+    },
+    "hit@10": {
+      "baseline": 0.7324,
+      "listwise": 0.7324,
+      "delta": 0.0,
+      "ci95": [0.0, 0.0],
+      "p_value": 1.0,
+      "wins": 0,
+      "losses": 0
+    },
+    "all@10": {
+      "baseline": 0.427,
+      "listwise": 0.427,
+      "delta": 0.0,
+      "ci95": [0.0, 0.0],
+      "p_value": 1.0,
+      "wins": 0,
+      "losses": 0
+    },
+    "mrr": {
+      "baseline": 0.5519,
+      "listwise": 0.6401,
+      "delta": 0.0882,
+      "ci95": [0.0578, 0.1193],
+      "p_value": 0.0005,
+      "wins": 82,
+      "losses": 32
+    }
+  },
+  "model": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+  "elapsed_s": 18890.7
+}

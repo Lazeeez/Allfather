@@ -1,8 +1,11 @@
 import { band, measurable } from "../engine/confidence.ts";
+import { githubUrl } from "../engine/github.ts";
 import type { RepoInfo, WireFile, WireHit } from "../worker/protocol.ts";
 
+export type ExportFormat = "pack" | "prompt" | "github";
+
 export interface ContextPackInput {
-  info: Pick<RepoInfo, "repo" | "branch" | "scope" | "via" | "files" | "units">;
+  info: Pick<RepoInfo, "repo" | "branch" | "scope" | "via" | "files" | "units"> & { sha?: string | null };
   query: string;
   stage: string;
   hits: readonly WireHit[];
@@ -75,4 +78,49 @@ export function buildContextPack(input: ContextPackInput): string {
     }
   }
   return `${lines.join("\n").trim()}\n`;
+}
+
+/** Ready-to-paste bug-fix prompt for Claude, ChatGPT, or Cursor with minimal-token code context. */
+export function buildAiFixPrompt(input: ContextPackInput): string {
+  const pack = buildContextPack({ ...input, maxFunctions: input.maxFunctions ?? 4, maxChars: input.maxChars ?? 10_000 });
+  return [
+    "You are a senior software engineer diagnosing a bug. Use the Allfather localization context below as a starting point.",
+    "",
+    "Please:",
+    "1. Identify the root cause in the candidate functions below (or say if another caller/callee must be inspected first).",
+    "2. Propose the smallest, cleanest patch with exact file paths and line numbers.",
+    "3. List the targeted unit tests to add or run to verify the fix without regressions.",
+    "",
+    "---",
+    "",
+    pack.trim(),
+    "",
+  ].join("\n");
+}
+
+/** Concise Markdown comment with clickable GitHub links ready to paste into an issue or PR. */
+export function buildGithubComment(input: ContextPackInput): string {
+  const { info, query, stage, hits, confidence } = input;
+  const ref = info.sha && !info.sha.startsWith("local-") ? info.sha : info.branch || "HEAD";
+  const isLocal = info.via === "local folder";
+  const top = hits.slice(0, input.maxFunctions ?? 5);
+  const rows = top.map((h, i) => {
+    const loc = isLocal
+      ? `\`${h.path}:${h.line}\``
+      : `[\`${h.path}:${h.line}\`](${githubUrl(info.repo, ref, h)})`;
+    const why = h.reasons.length ? h.reasons.slice(0, 2).join(", ") : "lexical + semantic";
+    return `| ${i + 1} | \`${h.qualname}\` | ${loc} | ${why} |`;
+  });
+  return [
+    `### Allfather Bug Localization (\`${stage}\`)`,
+    "",
+    `**Confidence:** ${confidenceLine(query, confidence)}`,
+    "",
+    "| # | Function | Location | Signals |",
+    "|---:|---|---|---|",
+    ...rows,
+    "",
+    "_Generated locally by [Allfather](https://allfather.dev/)_",
+    "",
+  ].join("\n");
 }

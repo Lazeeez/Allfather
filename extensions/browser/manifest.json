@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Allfather — GitHub Bug Localization",
+  "version": "0.2.0",
+  "description": "Adds a one-click 'Find culprit with Allfather' button on GitHub issues, pull requests, and repositories.",
+  "permissions": ["activeTab"],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Open in Allfather"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://github.com/*/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "allfather-github@allfather.dev",
+      "strict_min_version": "109.0"
+    }
+  }
+}

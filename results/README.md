@@ -45,6 +45,7 @@ Function-level files score 291 of the 300 Lite issues: the 9 whose fix touches o
 | `research/tier2_gpu_7875249_base.json` | full-cascade Tier-2 PACE GPU benchmark (`allfather[languages]` AST + `jina-code-embeddings-0.5b` + base `Qwen3-Reranker-0.6B`, n=93): **90.3% File Hit@10**, 81.7% Function Hit@10 |
 | `research/tier2_gpu_7875246_univ_ce.json` | full-cascade Tier-2 PACE GPU benchmark with trained `ce_universal` 11-language LoRA (n=93): **82.8% Function Hit@10**, **0.631 Function MRR**, **46.2% Function All@10**, 0.118 calibration Brier |
 | `research/tier2_gpu_7877509_univ_ce_blended.json` | unified `ce_universal` + scale-free log-rank CE→file blend (n=95): **0.716 File MRR**, **62.1% File Hit@1**, **89.5% File Hit@10**, **83.2% Function Hit@10**, **0.639 Function MRR**, **47.4% Function All@10**, **0.1159 Brier** |
+| `research/listwise_7877945_n370_snapshot.json` | Stage-4 listwise call-graph cluster reranker snapshot on fresh-2026 (`Qwen/Qwen3-Coder-30B-A3B-Instruct`, n=370/580): **Function Hit@1 45.7% → 58.1% (+12.4 pts, p < 0.0005, 66 wins / 20 losses)**, **MRR 0.552 → 0.640 (+8.8 pts)** |
 
 Each `*` stands for `_file_lite_test.json` and `_function_lite_test.json`.
 

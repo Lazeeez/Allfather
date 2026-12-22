@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { type Dataset, Explorer } from "../components/Explorer.tsx";
 import { Icon, type IconName } from "../components/Icons.tsx";
+import { ListwiseSpotlight } from "../components/ListwiseSpotlight.tsx";
 import { PageHero } from "../components/PageHero.tsx";
 import { Seg } from "../components/Seg.tsx";
 import type { Summary } from "../lib/data.ts";
@@ -65,6 +66,7 @@ export function Explore({ summary, linked, failed, mode: asked, set }: {
       )}
       {mode === "game" ? (Game ? <Game /> : <p class="muted">Loading the game…</p>)
         : summary || dataset === "languages" ? <Explorer key={dataset} summary={summary} linked={linked} dataset={dataset} /> : !failed && <p class="muted">Loading…</p>}
+      <ListwiseSpotlight />
     </div>
   );
 }
