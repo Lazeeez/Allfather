@@ -105,3 +105,18 @@ Left to clean up in the accounts, not in the repository:
 - **No R2 bucket.** The largest file is the 16 MB embedding model, under the 25 MB per-file limit, and keeping it on the same origin avoids a cross-origin fetch under the isolation headers.
 - **Deploys are manual for now.** A GitHub Action could deploy on every push; it needs a Cloudflare API token stored as a repository secret.
 - **The policy allows inline styles**, because the components set style attributes.
+
+## Upgrading the Modal GPU Reranker to `ce_universal` (11-Language LoRA)
+
+When promoting the PACE-trained universal adapter (`$HOME/pace-results/universal-ce-7874780/ce_universal/`):
+
+```sh
+# 1. Copy the adapter weights locally (gitignored *.safetensors)
+rsync -a pace:~/pace-results/universal-ce-7874780/ce_universal/ models/ce_universal/
+
+# 2. Compute its SHA256 digest and update MEMBERS in deploy/modal/reranker.py
+sha256sum models/ce_universal/adapter_model.safetensors
+
+# 3. Redeploy to Modal
+modal deploy deploy/modal/reranker.py
+```

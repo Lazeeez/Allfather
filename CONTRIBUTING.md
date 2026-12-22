@@ -1,32 +1,50 @@
-# Contributing
+# Contributing to Allfather
 
-Issues and pull requests are welcome. A bug report is most useful with the repository you searched, the query, and what you expected to find.
+Issues, bug reports, and pull requests are very welcome! A bug report is most helpful when it includes the repository you searched, your query, and what you expected to find.
 
-## Setup
+---
 
-```sh
-uv sync                                     # core offline engine
-uv sync --extra watch --extra epzero        # native watcher + Epzero C++20 HNSW ANN
-uv sync --extra languages                   # optional Tree-sitter AST for C++, C#, Ruby, PHP
-uv sync --extra dense                       # PyTorch GPU embeddings & cross-encoder reranker
-cd web && npm ci                            # the website (Node 24)
+## Quick Local Setup (First-Time Contributors)
+
+```bash
+# 1. Clone the repository
+git clone https://github.com/Lazeeez/Allfather.git
+cd Allfather
+
+# 2. Install Python dependencies with uv (https://docs.astral.sh/uv/)
+uv sync                                     # core offline engine + tests
+uv sync --extra watch --extra epzero        # optional: native watcher + Epzero C++20 HNSW ANN
+uv sync --extra languages                   # optional: Tree-sitter AST for C++, C#, Ruby, PHP
+uv sync --extra dense                       # optional: PyTorch GPU embeddings & cross-encoder reranker
+
+# 3. Verify your local environment works
+uv run allfather doctor --path .
+
+# 4. (Optional) Set up the web UI (Node 24+)
+cd web && npm ci && cd ..
 ```
 
-See [docs/README.md](docs/README.md) for the complete documentation index.
+New to the codebase? Read the [5-Minute Getting Started Guide](docs/getting-started.md) and the full [Documentation Hub](docs/README.md).
 
-## Before opening a pull request
+---
 
-```sh
-make test                  # Python tests
-make lint                  # ruff check and format
-make check-readme          # every number in the README against the committed result files
-make web-check             # typecheck, unit tests and build of the website
-cd web && npm run e2e      # end-to-end in Chromium, Firefox and WebKit, after npm run build
+## Common Dev Commands
+
+```bash
+# Run a single fast test file while iterating
+uv run pytest tests/test_competitive_upgrades.py -q
+
+# Full check suite (matches GitHub Actions CI)
+make test                  # full Python test suite
+make lint                  # ruff check + format check
+make check-readme          # verifies every benchmark number in README.md against results/
+make web-check             # TypeScript typecheck, unit tests, and production web build
+cd web && npm run e2e      # end-to-end Playwright suite (after npm run build)
 ```
 
-CI runs the same checks.
+---
 
-## Rules that are not negotiable
+## Rules That Are Not Negotiable
 
 1. **Nothing is tuned on a test set.** Settings are chosen on the dev split or by project-grouped cross-validation. SWE-bench Lite and the 30 unseen projects are for reporting only, and every evaluation on them is appended to [results/test-evals.log](results/test-evals.log).
 2. **The holdout is sealed.** `allfather eval --dataset holdout` runs only for the configurations in `data/holdout/allowed.json`, once each. No holdout project may enter a training or dev set. See [ADR 0013](docs/decisions/0013-sealed-holdout.md).
@@ -35,12 +53,16 @@ CI runs the same checks.
 5. **Numbers come from files.** A number in the README or an ADR must be recomputable from a committed result file. A number from another system cites its paper's table, or says it was reproduced here.
 6. **Latency names its hardware.**
 
+---
+
 ## Style
 
-- One change per commit, with a message that says what changed.
-- A decision with alternatives gets an ADR in [docs/decisions/](docs/decisions/), including decisions that did not work out.
-- New code carries no comments; names and ADRs do the explaining. Existing comments stay.
-- The website's Python and TypeScript engines must agree: `make parity` and the tests in `tests/test_site_engine.py` check it.
+- One focused change per commit, with a clear message explaining what changed.
+- Major design decisions (including negative results) get an ADR in [docs/decisions/](docs/decisions/).
+- New code avoids redundant inline comments; clear names and ADRs do the explaining.
+- The website's Python and TypeScript engines must agree: `make parity` and `tests/test_site_engine.py` enforce exact parity.
+
+---
 
 ## Licences
 

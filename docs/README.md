@@ -1,18 +1,34 @@
-# Allfather Documentation
+# Allfather Documentation Hub
 
-This index organizes all documentation across the repository by audience: **users**, **contributors**, **cluster operators**, and **researchers**.
+Welcome! Every guide, runbook, benchmark table, and architecture decision record in this repository is indexed below by what you want to do.
 
 ---
 
-## 1. Quick Start & User Guides
+## New to Allfather? Pick Your Path
+
+| I want to... | Start here |
+|---|---|
+| **Try Allfather in 5 minutes (beginner walkthrough + examples)** | [**Getting Started Guide**](getting-started.md) |
+| **Look up every CLI flag, query filter, daemon endpoint, or MCP tool** | [**Local CLI, Daemon & 10-Tool MCP Reference**](local-cli-and-mcp.md) |
+| **Use Allfather inside VS Code, Cursor, or Neovim** | [**VS Code / Cursor**](../extensions/vscode/README.md) · [**Neovim**](../contrib/nvim/README.md) |
+| **See verified accuracy numbers & how Allfather compares to agents/SweRank** | [**README.md**](../README.md) · [**Comparison**](comparison.md) · [**Results Catalog**](../results/README.md) |
+| **Self-host `allfather.dev` (Cloudflare Worker + Modal GPU reranker)** | [**Deployment Guide**](deploy.md) |
+| **Run large GPU/CPU experiments on PACE** | [**PACE Runbook**](../cluster/RUNBOOK.md) · [**Active Research Suite**](../cluster/research/README.md) |
+| **Contribute code or run CI checks locally** | [**CONTRIBUTING.md**](../CONTRIBUTING.md) |
+
+---
+
+## 1. User Guides & Integrations
 
 | Guide | What it covers |
 |---|---|
-| [README.md](../README.md) | Project overview, verified headline benchmarks, architecture summary, and GitHub Action setup |
-| [Local CLI, Daemon, Epzero ANN & 10-Tool MCP Guide](local-cli-and-mcp.md) | Complete reference for `allfather init`, `locate`, `query`, `refs`, `cochange`, `impact`, `serve`, `doctor`, `benchmark-repo`, all 10 MCP tools, Epzero HNSW, trigram search, and ONNX INT8 export |
-| [VS Code & Cursor Extension](../extensions/vscode/README.md) | Zero-dependency editor extension for MCP auto-registration and QuickPick commands |
-| [Neovim Plugin](../contrib/nvim/allfather.lua) | Telescope / `fzf-lua` / Quickfix integration powered by `--format vimgrep` |
-| [Deployment Guide](deploy.md) | Deploying `allfather.dev` on Cloudflare Workers (relay + API + static bundle) and the Modal GPU reranker |
+| [Getting Started (5-Minute Guide)](getting-started.md) | Beginner-friendly install, 6 everyday copy-paste recipes with sample outputs, optional extras chooser, and FAQ |
+| [Local CLI, Multi-Repo Daemon, Epzero ANN & 10-Tool MCP Guide](local-cli-and-mcp.md) | Full reference for `init`, `doctor`, `locate`, `query`, `refs`, `cochange`, `impact`, `inspect`, `probe`, `serve`, `benchmark-repo`, all 10 MCP tools, Epzero HNSW, trigram search, and ONNX INT8 export |
+| [VS Code & Cursor Extension](../extensions/vscode/README.md) | Step-by-step setup, Command Palette commands, settings, and MCP auto-registration |
+| [Neovim Plugin](../contrib/nvim/README.md) | `lazy.nvim` & `init.lua` setup, Telescope/Quickfix support, and keymap examples |
+| [Homebrew Formula](../Formula/allfather.rb) | Ready-to-use Homebrew formula pinned to PyPI `allfather 0.2.0` |
+| [README.md](../README.md) | Project overview, 30-second quickstart, verified headline benchmarks, GitHub Action setup, and repository layout |
+| [Deployment Guide](deploy.md) | Deploying `allfather.dev` on Cloudflare Workers (relay + API + static bundle + localhost daemon bridge) and the Modal GPU reranker |
 
 ---
 
@@ -110,4 +126,4 @@ Every major design choice—including negative results that were tested and reje
 
 ## 6. Contributing
 
-See [CONTRIBUTING.md](../CONTRIBUTING.md) for local setup, CI parity checks (`make test`, `make lint`, `make check-readme`, `make web-check`), and non-negotiable scientific hygiene rules.
+See [CONTRIBUTING.md](../CONTRIBUTING.md) for beginner-friendly local setup, CI checks (`make test`, `make lint`, `make check-readme`, `make web-check`), and non-negotiable scientific hygiene rules.

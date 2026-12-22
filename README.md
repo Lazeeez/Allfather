@@ -2,10 +2,28 @@
 
 [![Parity](https://github.com/Lazeeez/Allfather/actions/workflows/parity.yml/badge.svg)](https://github.com/Lazeeez/Allfather/actions/workflows/parity.yml)
 [![Live accuracy](https://github.com/Lazeeez/Allfather/actions/workflows/live.yml/badge.svg)](https://github.com/Lazeeez/Allfather/actions/workflows/live.yml)
+[![PyPI](https://img.shields.io/pypi/v/allfather.svg)](https://pypi.org/project/allfather/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Website](https://img.shields.io/badge/try_it-allfather.dev-d9a93a.svg)](https://allfather.dev/)
 
 **Given a bug report, find the code that has to change.** Allfather ranks every function in a repository against the report: code-aware keyword search and code embeddings for recall, then learned ranking and a fine-tuned language model for precision. Every design decision is scored on real bug fixes, where the answer key is the set of functions the maintainers' actual fix changed, and every claimed improvement comes with a paired significance test.
+
+### 30-Second Quickstart
+
+```bash
+# 1. Localize a bug in any local repo (zero install, 100% offline, 50+ languages)
+uvx allfather locate "redirect drops Authorization header on retry" --path .
+
+# 2. Structured code search with filters & trigram-accelerated /regex/
+uvx allfather query "lang:py calls:rebuild_auth -path:tests" --path .
+
+# 3. Connect all 10 MCP tools to Claude Code, Cursor, VS Code, Codex, or Windsurf
+uvx allfather init --rules
+```
+
+Or try it in your browser with zero install at **[allfather.dev](https://allfather.dev/)** (tip: replace `github.com` with `allfather.dev` on any GitHub repo, issue, or PR URL).
+
+> **New here?** Read the [**5-Minute Getting Started Guide**](docs/getting-started.md) with copy-paste recipes and sample outputs, the [**Local CLI & MCP Reference**](docs/local-cli-and-mcp.md), or browse the [**Full Documentation Hub**](docs/README.md).
 
 It ships four ways:
 
@@ -14,7 +32,7 @@ It ships four ways:
 - **A GitHub Action** that comments on new issues with culprit functions AND on pull requests with blast-radius callers, forgotten co-change files, and recommended tests at zero LLM cost ([set-up](#github-action)).
 - **A research pipeline** (`src/allfather`, Python): the full cascade on a GPU, evaluated on SWE-bench Lite, a sealed holdout, and fresh-2026, a study on 580 recent bugs in six languages against published retrievers, frontier models and coding agents.
 
-Two-minute version: the **[case study](https://allfather.dev/case-study)**. Full documentation index: **[docs/README.md](docs/README.md)** (CLI/MCP reference: [docs/local-cli-and-mcp.md](docs/local-cli-and-mcp.md), design decisions: [docs/decisions/](docs/decisions/)).
+Two-minute version: the **[case study](https://allfather.dev/case-study)**. Design decisions: [docs/decisions/](docs/decisions/).
 
 ## At a glance
 
@@ -468,7 +486,7 @@ Connect Allfather directly to Claude Code, Cursor, Codex, VS Code, or Windsurf o
 }
 ```
 
-Exposed tools: `locate_bug`, `get_context_pack`, `search_code`, `inspect_symbol`, `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, and `repo_status`. Optional extras: `watch` (`watchfiles` native OS events), `epzero` ([epzero.dev](https://epzero.dev) C++20 HNSW for 5k–500k+ function monorepos), `languages` (Tree-sitter AST for C++, C#, Ruby, PHP), `onnx` (zero-PyTorch INT8 ONNX dense embeddings via `scripts/export_onnx_dense.py`), and `dense` (PyTorch GPU cascade). Editor integrations: [extensions/vscode/](extensions/vscode/) and [contrib/nvim/allfather.lua](contrib/nvim/allfather.lua).
+Exposed tools: `locate_bug`, `get_context_pack`, `search_code`, `inspect_symbol`, `find_references`, `call_neighbors`, `co_change_neighbors`, `diff_impact`, `run_probe`, and `repo_status`. Optional extras: `watch` (`watchfiles` native OS events), `epzero` ([epzero.dev](https://epzero.dev) C++20 HNSW for 5k–500k+ function monorepos), `languages` (Tree-sitter AST for C++, C#, Ruby, PHP), `onnx` (zero-PyTorch INT8 ONNX dense embeddings via `scripts/export_onnx_dense.py`), and `dense` (PyTorch GPU cascade). Editor integrations: [VS Code & Cursor](extensions/vscode/README.md) and [Neovim](contrib/nvim/README.md).
 
 Drop-in web shortcuts: replace `github.com` with `allfather.dev` on any GitHub repo, issue, or PR URL (e.g. `https://allfather.dev/pallets/flask/issues/123` or `https://allfather.dev/pallets/flask/pull/456`), or click **Local daemon** on `allfather.dev/search` to connect directly to a local `allfather serve --watch` instance with zero upload.
 
