@@ -44,6 +44,7 @@ Function-level files score 291 of the 300 Lite issues: the 9 whose fix touches o
 | `research/tier2_benchmark_7867662.json` | baseline CPU-only Tier-2 empirical benchmark & Platt calibration on 82 mined bugs across C++, C#, Ruby, PHP, and Kotlin (PACE job `7867662`) |
 | `research/tier2_gpu_7875249_base.json` | full-cascade Tier-2 PACE GPU benchmark (`allfather[languages]` AST + `jina-code-embeddings-0.5b` + base `Qwen3-Reranker-0.6B`, n=93): **90.3% File Hit@10**, 81.7% Function Hit@10 |
 | `research/tier2_gpu_7875246_univ_ce.json` | full-cascade Tier-2 PACE GPU benchmark with trained `ce_universal` 11-language LoRA (n=93): **82.8% Function Hit@10**, **0.631 Function MRR**, **46.2% Function All@10**, 0.118 calibration Brier |
+| `research/tier2_gpu_7877509_univ_ce_blended.json` | unified `ce_universal` + scale-free log-rank CE→file blend (n=95): **0.716 File MRR**, **62.1% File Hit@1**, **89.5% File Hit@10**, **83.2% Function Hit@10**, **0.639 Function MRR**, **47.4% Function All@10**, **0.1159 Brier** |
 
 Each `*` stands for `_file_lite_test.json` and `_function_lite_test.json`.
 
