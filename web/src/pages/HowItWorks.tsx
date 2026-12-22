@@ -65,6 +65,27 @@ export function HowItWorks({ summary }: { summary: Summary | null }) {
         {summary ? <Pipeline summary={summary} /> : <p class="muted">Loading…</p>}
       </section>
 
+      <section class="card frame block">
+        <p class="kicker">Local CLI, Daemon &amp; MCP Server</p>
+        <h2>The same engine, supercharged on your own machine</h2>
+        <p class="card-lede">
+          Install via <code>pip install allfather</code> or run zero-install with <code>uvx allfather</code> to unlock local capabilities
+          browsers can't access directly:
+        </p>
+        <ul class="plain-list">
+          <li><b>Epzero C++20 SIMD HNSW (<code>allfather[epzero]</code>):</b> Sub-2 ms approximate nearest-neighbor search across 5k–500k+ function monorepos.</li>
+          <li><b>Zoekt-style trigram inverted index:</b> Fast literal and <code>/regex/</code> structured queries (<code>lang:</code>, <code>path:</code>, <code>sym:</code>, <code>calls:</code>).</li>
+          <li><b>Optional Tier-2 Tree-sitter AST (<code>allfather[languages]</code>):</b> Upgrades C/C++, C#, Ruby, and PHP from structural heuristics to full native AST precision.</li>
+          <li><b>Local Git intelligence:</b> Temporal co-change partners, companion test discovery, past-fix priors (<code>--boost-history</code>), and PR/branch blast radius (<code>allfather impact</code>).</li>
+          <li><b>Persistent multi-repo daemon &amp; 10-tool MCP server:</b> Sub-25 ms repeat CLI calls, live <code>allfather.dev</code> browser bridging via localhost, and 1-command setup (<code>uvx allfather init --rules</code>) for Claude Code, Cursor, VS Code, Codex, and Windsurf.</li>
+        </ul>
+        <p style={{ marginTop: "0.9rem" }}>
+          <a class="text-link" href="https://github.com/Lazeeez/Allfather/blob/main/docs/getting-started.md" target="_blank" rel="noopener">
+            Read the 5-minute Getting Started Guide <span class="arrow" aria-hidden="true">↗</span>
+          </a>
+        </p>
+      </section>
+
       <section class="block">
         <p class="kicker">Engineering</p>
         <h2>What makes it fast</h2>

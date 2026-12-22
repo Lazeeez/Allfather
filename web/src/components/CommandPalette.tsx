@@ -40,7 +40,12 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
     if (/^[\w.-]+\/[\w.-]+/.test(typed)) list.push({ title: `Load ${typed}`, hint: "repository", run: () => go(href("search", null, { repo: typed })) });
     list.push(
       ...PAGES.map(([p, title]) => ({ title, hint: "page", run: () => go(href(p)) })),
+      { title: "Privacy & local security", hint: "page", run: () => go(href("privacy")) },
       ...repos.map((r) => ({ title: `Load ${r}`, hint: recent.includes(r) ? "recent" : "example", run: () => go(href("search", null, { repo: r })) })),
+      { title: "Copy MCP setup: uvx allfather init --rules", hint: "copy", run: () => void navigator.clipboard?.writeText("uvx allfather init --rules") },
+      { title: "Copy CLI install: pip install allfather", hint: "copy", run: () => void navigator.clipboard?.writeText("pip install allfather") },
+      { title: "Copy daemon start: allfather serve --repo . --watch", hint: "copy", run: () => void navigator.clipboard?.writeText("allfather serve --repo . --watch") },
+      { title: "Open 5-Minute Getting Started docs", hint: "docs", run: () => window.open("https://github.com/Lazeeez/Allfather/blob/main/docs/getting-started.md", "_blank", "noopener") },
       { title: "Switch light / dark", hint: "theme", run: () => document.querySelector<HTMLButtonElement>("button[aria-label^='Switch to']")?.click() },
       { title: "Play Beat Allfather", hint: "game", run: () => go(href("explore", null, { mode: "game" })) },
     );

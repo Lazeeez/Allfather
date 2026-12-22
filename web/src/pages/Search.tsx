@@ -383,6 +383,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   const [copied, setCopied] = useState(false);
   const [packCopied, setPackCopied] = useState(false);
   const [mcpCopied, setMcpCopied] = useState(false);
+  const [cliCopied, setCliCopied] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [showDaemon, setShowDaemon] = useState(false);
   const [daemonUrl, setDaemonUrl] = useState<string>(() => load("daemonUrl", "http://127.0.0.1:7777"));
@@ -827,6 +828,15 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     }
   };
 
+  const copyCliQuery = async () => {
+    const clean = query.trim().replace(/\s+/g, " ").replace(/"/g, '\\"').slice(0, 240);
+    const cmd = clean ? `uvx allfather locate "${clean}" --path .` : "uvx allfather doctor --path .";
+    if (await copyText(cmd)) {
+      setCliCopied(true);
+      setTimeout(() => setCliCopied(false), 1800);
+    }
+  };
+
   const fetchIssues = async () => {
     if (!info) return;
     setIssues("loading");
@@ -1157,6 +1167,11 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
                 <button class="link-btn" type="button" onClick={() => void copyMcpSetup()} title="Copy 1-line CLI command to configure Allfather MCP in Claude Code, Cursor, VS Code, Codex, and Windsurf">
                   {mcpCopied ? "MCP command copied ✓" : "Copy MCP setup"}
                 </button>
+                {query.trim() && (
+                  <button class="link-btn" type="button" onClick={() => void copyCliQuery()} title="Copy equivalent offline CLI command for your local checkout">
+                    {cliCopied ? "CLI copied ✓" : "Copy CLI"}
+                  </button>
+                )}
                 {w.results && w.results.hits.length > 0 && (
                   <button class="link-btn" type="button" onClick={() => void copyContextPack()} title="Copy top candidates, calibrated confidence, and source snippets as Markdown for an AI agent or PR">
                     {packCopied ? "Context pack copied ✓" : "Copy context pack"}
@@ -1250,6 +1265,14 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
               }}
             />
           ) : query.trim() ? <Skeleton /> : null}
+          <p class="kbd-bar" aria-label="Keyboard shortcuts">
+            <span><kbd>/</kbd> focus search</span>
+            <span><kbd>j</kbd>/<kbd>k</kbd> move</span>
+            <span><kbd>Enter</kbd> expand code</span>
+            <span><kbd>c</kbd> copy path</span>
+            <span><kbd>o</kbd> open GitHub</span>
+            <span><kbd>Ctrl</kbd>+<kbd>K</kbd> command palette</span>
+          </p>
           <p class="fineprint">
             How accurate is this? <a href={href("benchmarks")}>See the benchmarks</a>.
             {feedbackEnabled && " I count searches by repository, and 👍/👎 records the function you rated and its rank. If it came from a public GitHub issue, I keep that issue's link with your vote."}

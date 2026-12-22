@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Bookmarklet } from "../components/Bookmarklet.tsx";
 import { Icon, type IconName } from "../components/Icons.tsx";
+import { InstallTabs } from "../components/InstallTabs.tsx";
 import { RING_SIZE, RuneRing, runeAngle } from "../components/RuneRing.tsx";
 import { Tile } from "../components/Tile.tsx";
 import { bestBrowserStage, type Lite, type Summary, stagesAt } from "../lib/data.ts";
@@ -51,6 +52,10 @@ function QuickStart({ onType, onAim }: { onType: () => void; onAim: (target: HTM
         or try {EXAMPLES.map((name, i) => (
           <span key={name}>{i > 0 && (i === EXAMPLES.length - 1 ? " or " : ", ")}<a href={href("search", null, { repo: name })}>{name}</a></span>
         ))}
+        {" · "}
+        <a href={href("search")}>open a local folder or daemon</a>
+        {" · "}
+        <a href="#install-anywhere">CLI &amp; MCP</a>
       </p>
       <LiveLine live={live} />
       <UsageLine />
@@ -67,22 +72,36 @@ const EXAMPLES_RUN = showcase as Example[];
  * evaluation run and the functions the maintainers' fix changed marked.
  */
 function Preview() {
-  // Each visit shows the next example, from a random starting point: no bug twice in a row, and
-  // every one of them before any repeats. The position lives in this browser only.
-  const [ex] = useState(() => {
+  // Each visit starts on the next example so visitors never see the same bug twice in a row,
+  // and can also cycle interactively through real SWE-bench Lite examples.
+  const [idx, setIdx] = useState(() => {
     const n = EXAMPLES_RUN.length;
     const last = load<number>("showcase", -1);
     const next = last >= 0 && last < n ? (last + 1) % n : Math.floor(Math.random() * n);
     save("showcase", next);
-    return EXAMPLES_RUN[next];
+    return next;
   });
+  const ex = EXAMPLES_RUN[idx];
+  const cycle = () => {
+    const next = (idx + 1) % EXAMPLES_RUN.length;
+    save("showcase", next);
+    setIdx(next);
+  };
   return (
-    <div class="preview" aria-label={`Example: searching ${ex.repo} for a real bug report`} role="img">
+    <div class="preview" aria-label={`Example: searching ${ex.repo} for a real bug report`} role="region">
       <div class="preview-bar">
         <i /><i /><i /><span>{ex.repo} · SWE-bench Lite</span>
-        <span class="preview-state">an example it ranked first</span>
+        <span class="preview-actions">
+          <span class="preview-state">ranked #1</span>
+          <button type="button" class="link-btn preview-next" onClick={cycle} title="Show another real bug example">
+            Next example ↻
+          </button>
+          <a class="link-btn preview-try" href={href("search", null, { repo: ex.repo })}>
+            Search {ex.repo} →
+          </a>
+        </span>
       </div>
-      <div class="preview-body">
+      <div class="preview-body" key={ex.id}>
         <div class="preview-issue">
           <span class="preview-label">Bug report</span>
           <p>{ex.title}</p>
@@ -202,17 +221,18 @@ export function Home({ summary, lite }: { summary: Summary | null; lite: Lite | 
         </div>
       </section>
 
-      <section class="section">
+      <section class="section" id="install-anywhere">
         <div class="container">
           <div>
-            <p class="kicker">From GitHub or your coding agent</p>
-            <h2>One click from any issue, or wire into your IDE.</h2>
+            <p class="kicker">Use Allfather everywhere</p>
+            <h2>Browser, terminal, IDE, or coding agent.</h2>
             <p class="section-lede">
-              Replace <code>github.com</code> with <code>allfather.dev</code> in any GitHub issue or PR URL (e.g.{" "}
-              <code>allfather.dev/pallets/flask/issues/123</code>), use the bookmarklet below, or configure the 10-tool local MCP server for Claude Code, Cursor, VS Code, and Codex with one command: <code>uvx allfather init --rules</code>.
+              Try public repos right here with zero install, or run the exact same calibrated ranking engine locally via <code>uvx</code>,
+              the 10-tool MCP server, a sub-25 ms multi-repo daemon, VS Code, Cursor, or Neovim.
             </p>
           </div>
-          <div><Bookmarklet /></div>
+          <InstallTabs />
+          <div style={{ marginTop: "1.25rem" }}><Bookmarklet /></div>
         </div>
       </section>
 

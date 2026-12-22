@@ -940,7 +940,86 @@ details > summary { cursor: pointer; color: var(--accent); font-size: 13.5px; fo
   background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
 }
 
+/* Interactive Install & Onboarding Tabs */
+.install-card { padding: 0; overflow: hidden; }
+.install-tablist {
+  display: flex; flex-wrap: wrap; gap: 0.35rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 70%, var(--bg));
+}
+.install-tab {
+  display: inline-flex; align-items: center; gap: 0.45rem;
+  padding: 0.45rem 0.8rem; border-radius: 999px;
+  border: 1px solid transparent; background: transparent;
+  color: var(--muted); font: inherit; font-size: 0.88rem; font-weight: 500;
+  cursor: pointer;
+}
+.install-tab:hover { color: var(--ink); border-color: var(--line); }
+.install-tab.on {
+  color: var(--ink); border-color: var(--gold-line);
+  background: var(--gold-bg); box-shadow: 0 2px 10px -4px var(--glow);
+}
+.install-badge {
+  font-size: 0.72rem; font-weight: 600; padding: 0.1rem 0.42rem;
+  border-radius: 999px; border: 1px solid var(--line);
+  color: var(--muted); background: var(--card);
+}
+.install-tab.on .install-badge { border-color: var(--gold-line); color: var(--ink); }
+.install-panel { padding: 1.15rem 1.25rem 1.25rem; }
+.install-summary { margin: 0 0 0.9rem; color: var(--ink); font-size: 0.96rem; }
+.install-commands { display: grid; gap: 0.65rem; }
+.install-cmd {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.85rem;
+  padding: 0.65rem 0.85rem; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--bg);
+}
+.install-cmd-text { min-width: 0; display: grid; gap: 0.2rem; }
+.install-comment { font-size: 0.78rem; color: var(--muted); font-family: var(--mono); }
+.install-cmd code {
+  font-family: var(--mono); font-size: 0.86rem; color: var(--ink);
+  overflow-x: auto; white-space: nowrap; display: block;
+}
+.install-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 0.75rem; margin-top: 0.95rem; padding-top: 0.8rem; border-top: 1px solid var(--line);
+}
+.install-foot .note { margin: 0; flex: 1 1 280px; }
+.install-links { display: flex; flex-wrap: wrap; gap: 0.85rem; font-size: 0.85rem; font-weight: 500; }
+
+/* Interactive Showcase Preview Header */
+.preview-actions {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;
+}
+.preview-actions .preview-state { margin-left: 0; }
+.preview-next, .preview-try { font-size: 0.78rem; text-decoration: none; }
+
+/* Keyboard Shortcut Bar */
+.kbd-bar {
+  display: flex; flex-wrap: wrap; gap: 0.55rem 1rem; align-items: center;
+  margin: 1.1rem 0 0.4rem; padding: 0.55rem 0.85rem;
+  border-radius: 10px; border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 75%, var(--bg));
+  font-size: 0.78rem; color: var(--muted);
+}
+.kbd-bar kbd {
+  display: inline-block; padding: 0.08rem 0.36rem; border-radius: 5px;
+  border: 1px solid var(--line); background: var(--bg);
+  color: var(--ink); font-family: var(--mono); font-size: 0.74rem;
+}
+
+/* Smooth scrolling optimization on long benchmark & research pages */
+.page-benchmarks .block, .page-how .block { content-visibility: auto; contain-intrinsic-size: auto 420px; }
+
+@media (max-width: 600px) {
+  .install-cmd { flex-direction: column; align-items: stretch; }
+  .install-cmd .btn { align-self: flex-end; }
+  .preview-actions { width: 100%; margin-top: 0.35rem; justify-content: space-between; }
+}
+
 @media (prefers-reduced-motion: no-preference) {
+  .install-panel, .preview-body { animation: panel-in 220ms cubic-bezier(.2, .8, .2, 1) both; }
+  .install-tab { transition: color 160ms ease, background-color 180ms ease, border-color 180ms ease, box-shadow 200ms ease; }
   .chip, .btn, .link-btn, .hit-head, .card {
     transition: transform 160ms cubic-bezier(.2, .8, .2, 1),
                 border-color 180ms ease,

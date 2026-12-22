@@ -110,10 +110,14 @@ export function Footer() {
         <nav aria-label="Footer">
           {LINKS.map(([p, label]) => <a key={p} href={href(p)}>{label}</a>)}
           <a href={href("privacy")}>Privacy</a>
+          <a href="https://github.com/Lazeeez/Allfather/blob/main/docs/getting-started.md" target="_blank" rel="noopener">Docs ↗</a>
+          <a href="https://github.com/Lazeeez/Allfather" target="_blank" rel="noopener">GitHub ↗</a>
+          <a href="https://pypi.org/project/allfather/" target="_blank" rel="noopener">PyPI ↗</a>
         </nav>
       </div>
       <p class="footer-note muted small">
-        Evaluated on <a href="https://www.swebench.com" target="_blank" rel="noopener">SWE-bench</a>.
+        Evaluated on <a href="https://www.swebench.com" target="_blank" rel="noopener">SWE-bench</a> · MIT Licensed ·{" "}
+        <code>uvx allfather init --rules</code>
       </p>
     </footer>
   );

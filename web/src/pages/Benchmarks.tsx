@@ -1,7 +1,8 @@
-import { useRef } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import { Bars } from "../components/Bars.tsx";
 import { LiveSection, useLive } from "../components/Live.tsx";
 import { PageHero } from "../components/PageHero.tsx";
+import { Seg } from "../components/Seg.tsx";
 import { Tile } from "../components/Tile.tsx";
 import { RepoTable, SignificanceTable, StageChart } from "../components/Results.tsx";
 import { type BrowserEval, type GpuReranker, type LanguageEval, type Lite, type Summary, stagesAt } from "../lib/data.ts";
@@ -189,6 +190,8 @@ export function Benchmarks({ summary, lite, failed }: { summary: Summary | null;
 
       <NextStudy />
 
+      <UniversalTier2 />
+
       <Roadmap />
 
       <section class="card frame block">
@@ -355,43 +358,89 @@ function SixLanguages({ o }: { o: NonNullable<GpuReranker["six_languages"]> }) {
   );
 }
 
+const FRESH_2026_BARS = [
+  { label: "Allfather + GPU reranker", value: 0.776, detail: "seconds, local + 50-item GPU rerank", emphasis: true },
+  { label: "SweRankEmbed-Large", value: 0.769, detail: "published SWE-rank dense retriever" },
+  { label: "Allfather, browser only", value: 0.748, detail: "100% on-device, zero server calls", emphasis: true },
+  { label: "SweRankEmbed-Small", value: 0.700, detail: "compact dense retriever" },
+  { label: "gpt-6-astra, one call", value: 0.526, detail: "frontier model without agent loop" },
+  { label: "Gemini 3.8 Flash, one call", value: 0.516, detail: "frontier model without agent loop" },
+  { label: "Qwen3-Coder-Next, one call", value: 0.353, detail: "open-weight coder model" },
+];
+
 function NextStudy() {
   return (
     <section class="card frame block">
-      <p class="kicker">Research in progress</p>
-      <h2>A study on recent bugs</h2>
+      <p class="kicker">Post-cutoff evaluation (fresh-2026)</p>
+      <h2>580 recent bugs in six languages vs. retrievers &amp; agents</h2>
       <p class="card-lede">
-        I built a test set of 580 bugs from 74 projects in Python, JavaScript, TypeScript, Go, Java and Rust, all reported between August
-        and November 2026, and wrote the comparison down before running anything on it. Every answer is matched against the declarations
-        in that bug's code snapshot, the same way for every system.
+        580 real bugs from 74 projects in Python, JavaScript, TypeScript, Go, Java and Rust — every one reported between August
+        and November 2026 (after every compared model's cutoff), sealed by hash before anything ran. Function hit@10, strict matching:
       </p>
-      <ul class="plain-list">
+      <Bars label="fresh-2026 function hit@10 across all 580 bugs" format={pct} rows={FRESH_2026_BARS} />
+      <ul class="plain-list" style={{ marginTop: "1rem" }}>
         <li>
-          <b>Against a published retriever.</b> On all 580 bugs, Allfather with the GPU reranker and SweRankEmbed-Large, the retriever
-          from the SweRank paper, finish within a point of each other: Allfather finds a changed function in its top 10 for 0.7 points
-          more of the bugs, with a project-bootstrap interval of −2.7 to +4.0.
+          <b>Level with SweRankEmbed-Large.</b> Across all 580 bugs, Allfather + GPU reranker (77.6%) and SweRankEmbed-Large (76.9%) finish
+          within a point of each other (+0.7 pts, project-bootstrap 95% CI −2.7 to +4.0), while beating single-call frontier LLMs by 25+ points.
         </li>
         <li>
-          <b>Against coding agents.</b> On the 198 bugs where agents ran, a paid frontier agent that reads the code (gpt-6-astra in Codex)
-          finds more: 86.4% against 76.3% for Allfather in the browser. Allfather answers in seconds, on the visitor's own device.
+          <b>Fastest path to coding-agent accuracy.</b> On the 198-bug agent subset, a paid multi-turn coding agent (gpt-6-astra in Codex)
+          reaches 86.4% against 76.3% for Allfather in the browser (which edges the free gpt-6-luna agent at 75.3%). Wire Allfather into your
+          agent via <code>uvx allfather init --rules</code> so the agent starts at the right function in seconds.
         </li>
         <li>
-          <b>What I tried to push accuracy further.</b> Choosing per bug between wider retrieval and deeper reranking, changing which
-          parts of the report and code the reranker reads, and new ways of building the candidate list. On development projects none
-          beat reranking the top 50 every time, so the site keeps the simpler pipeline.
-        </li>
-        <li>
-          <b>Next.</b> Human-reviewed answer keys: two reviewers read each bug report, then the maintainers' fix, and mark which edits are
-          the behavior change, which are supporting work and which are incidental. The first set covers 95 bugs from 50 projects.
+          <b>What didn't clear the bar.</b> Adaptive per-bug escalation, head+tail truncation, and 2,048-token report retraining (+1.3 pts, below
+          our 2-pt pre-registered threshold) were tested and dropped to keep the pipeline fast and simple.
         </li>
       </ul>
     </section>
   );
 }
 
+const TIER2_LANGS: { lang: string; n: number; baseFile: number; univFile: number; univFn: number; univMrr: number }[] = [
+  { lang: "PHP", n: 16, baseFile: 1.0, univFile: 1.0, univFn: 0.9375, univMrr: 0.60 },
+  { lang: "Ruby", n: 23, baseFile: 0.913, univFile: 0.913, univFn: 0.8696, univMrr: 0.7051 },
+  { lang: "Kotlin", n: 19, baseFile: 0.9412, univFile: 0.8947, univFn: 0.8421, univMrr: 0.7018 },
+  { lang: "C++", n: 21, baseFile: 0.8095, univFile: 0.8571, univFn: 0.8095, univMrr: 0.5589 },
+  { lang: "C#", n: 16, baseFile: 0.875, univFile: 0.8125, univFn: 0.6875, univMrr: 0.6146 },
+];
+
+function UniversalTier2() {
+  const [metric, setMetric] = useState<"file" | "function">("file");
+  const rows = TIER2_LANGS.map((r) => ({
+    label: `${r.lang} (${r.n} bugs)`,
+    value: metric === "file" ? r.univFile : r.univFn,
+    detail: metric === "file" ? `base Qwen3: ${pct(r.baseFile)}` : `function MRR ${r.univMrr.toFixed(3)}`,
+    emphasis: (metric === "file" ? r.univFile : r.univFn) >= 0.85,
+  }));
+  return (
+    <section class="card frame block">
+      <div class="row-between" style={{ gap: "0.75rem", flexWrap: "wrap" }}>
+        <div>
+          <p class="kicker">Universal languages (Zero-Shot Tier 2)</p>
+          <h2>Beyond the big six: C++, C#, Kotlin, PHP &amp; Ruby</h2>
+        </div>
+        <Seg small label="Tier-2 metric" value={metric} onChange={setMetric} options={[["file", "File hit@10"], ["function", "Function hit@10"]] as const} />
+      </div>
+      <p class="card-lede">
+        Evaluated on 95 real recent bug-fix commits across five Tier-2 languages using optional <code>allfather[languages]</code> Tree-sitter AST,
+        contextual dense retrieval, and our 11-language <code>ce_universal</code> LoRA with scale-free log-rank file blending:
+        <b> 89.5% File Hit@10</b> (<b>90.3%</b> with base Qwen3), <b>0.716 File MRR</b>, <b>83.2% Function Hit@10</b>, <b>0.639 Function MRR</b>,
+        and <b>0.1159 calibration Brier</b>.
+      </p>
+      <Bars label={metric === "file" ? "Tier-2 zero-shot file hit@10 by language" : "Tier-2 zero-shot function hit@10 by language"} format={pct} rows={rows} />
+      <p class="note">
+        Verified PACE cluster runs archived in <code>results/research/tier2_gpu_7875249_base.json</code> and{" "}
+        <code>results/research/tier2_gpu_7877509_univ_ce_blended.json</code>.
+      </p>
+    </section>
+  );
+}
+
 const ROADMAP: [string, string, string][] = [
-  ["Now", "Human-reviewed answer keys", "Two independent reviewers mark how each edit in a maintainer's fix relates to its bug report, starting with 95 bugs from 50 projects."],
-  ["Next", "New experiments and more languages", "Each new feature is tested on bugs sealed before it runs, with its own held-out evaluation."],
+  ["Shipped", "v0.2.0 CLI, 10-tool MCP, Epzero ANN & Universal AST", "Live on PyPI (`uvx allfather`), with C++20 SIMD HNSW, trigram regex search, local multi-repo daemon + allfather.dev bridge, Neovim & VS Code integrations."],
+  ["Running", "Stage-4 Listwise Call-Graph Reranker & Agent Anchoring", "Large-scale PACE evaluations on fresh-2026 testing cluster-level listwise reranking and calibrated confidence signals inside coding agents."],
+  ["Next", "Human-reviewed answer keys & Universal Modal reranker", "Two-reviewer behavior-vs-supporting edit labels (95 bugs across 50 projects) and promoting the 11-language ce_universal LoRA to the live GPU endpoint."],
 ];
 
 function Roadmap() {
