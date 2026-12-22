@@ -1,7 +1,7 @@
 {
   "name": "allfather-code-search",
   "displayName": "Allfather Code Search & MCP",
-  "description": "Local universal bug localization, structured code search, diff impact analysis, and 9-tool MCP server for VS Code and Cursor.",
+  "description": "Local universal bug localization, structured code search, diff impact analysis, and 10-tool MCP server for VS Code and Cursor.",
   "version": "0.2.0",
   "publisher": "allfather",
   "license": "MIT",
@@ -39,6 +39,10 @@
       {
         "command": "allfather.diffImpact",
         "title": "Allfather: Diff Impact Analysis"
+      },
+      {
+        "command": "allfather.doctor",
+        "title": "Allfather: Run Diagnostics (Doctor)"
       }
     ],
     "configuration": {

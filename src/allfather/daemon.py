@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -19,6 +20,17 @@ from typing import Any
 
 from allfather.local import LocalEngine, default_assets_dir
 from allfather.search.epzero_index import default_ann_mode
+
+_ALLOWED_CORS_ORIGIN_RE = re.compile(
+    r"^(?:https://(?:www\.)?allfather\.dev|http://(?:localhost|127\.0\.0\.1)(?::\d{1,5})?)$",
+    re.I,
+)
+
+
+def _cors_origin(origin: str | None) -> str | None:
+    if origin and _ALLOWED_CORS_ORIGIN_RE.match(origin.strip()):
+        return origin.strip()
+    return None
 
 
 class WorkspaceHub:
@@ -212,13 +224,29 @@ def make_http_server(
         def log_message(self, format: str, *args: Any) -> None:
             return
 
+        def _send_cors_headers(self) -> None:
+            origin = _cors_origin(self.headers.get("Origin"))
+            if origin:
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+                self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+
         def _send_json(self, code: int, body: dict[str, Any]) -> None:
             raw = json.dumps(body).encode("utf-8")
             self.send_response(code)
+            self._send_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             self.wfile.write(raw)
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            self.send_response(204)
+            self._send_cors_headers()
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802
             path = self.path.split("?", 1)[0].rstrip("/") or "/"

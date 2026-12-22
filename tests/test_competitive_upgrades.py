@@ -826,3 +826,60 @@ def test_stage3_ce_propagates_to_files_and_csharp_recall_upgrades(tmp_path: Path
     # 4. Universal CE sbatch LF check
     univ_sbatch = (ROOT / "cluster" / "research" / "train_universal_ce.sbatch").read_bytes()
     assert b"\r\n" not in univ_sbatch and univ_sbatch.startswith(b"#!/")
+
+
+def test_daemon_cors_headers_and_persisted_snapshot_cache(tmp_path: Path, monkeypatch) -> None:
+    cache_dir = tmp_path / "cache"
+    monkeypatch.setenv("ALLFATHER_LOCAL_CACHE_DIR", str(cache_dir))
+
+    repo = tmp_path / "mono"
+    (repo / "src").mkdir(parents=True)
+    for i in range(40):
+        (repo / "src" / f"mod_{i:02d}.py").write_text(
+            f"def handler_{i}(x):\n    return x + {i}\n", encoding="utf-8"
+        )
+
+    # First cold sync writes the compiled snapshot cache
+    eng1 = LocalEngine(repo, assets_dir=ASSETS, use_semantic=False, persist_cache=True)
+    view1, _ = eng1.sync()
+    assert len(view1.units) == 40
+    eng1.close()
+
+    # Second cold LocalEngine hits the persisted compiled snapshot directly
+    eng2 = LocalEngine(repo, assets_dir=ASSETS, use_semantic=False, persist_cache=True)
+    view2, _ = eng2.sync()
+    assert len(view2.units) == 40
+    assert eng2._last_stats.get("snapshot_cache_hit") == 1
+    eng2.close()
+
+    # Daemon CORS allows allfather.dev & localhost, rejects untrusted external origins
+    hub = WorkspaceHub({"mono": repo}, assets_dir=ASSETS, use_semantic=False)
+    server = make_http_server(hub, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        req_ok = urllib.request.Request(
+            f"http://127.0.0.1:{port}/health",
+            headers={"Origin": "https://allfather.dev"},
+            method="OPTIONS",
+        )
+        with urllib.request.urlopen(req_ok, timeout=5) as resp:
+            assert resp.status == 204
+            assert resp.headers.get("Access-Control-Allow-Origin") == "https://allfather.dev"
+            assert resp.headers.get("Access-Control-Allow-Private-Network") == "true"
+
+        req_bad = urllib.request.Request(
+            f"http://127.0.0.1:{port}/health",
+            headers={"Origin": "https://evil.example.com"},
+        )
+        with urllib.request.urlopen(req_bad, timeout=5) as resp:
+            assert resp.headers.get("Access-Control-Allow-Origin") is None
+    finally:
+        server.shutdown()
+        server.server_close()
+        hub.close()
+
+    # Neovim drop-in plugin exists and uses vimgrep format
+    nvim_lua = (ROOT / "contrib" / "nvim" / "allfather.lua").read_text(encoding="utf-8")
+    assert "vimgrep" in nvim_lua and "AllfatherLocate" in nvim_lua

@@ -377,12 +377,31 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   };
   const [view, setView] = useState<"functions" | "files">("functions");
   const [recent, setRecent] = useState<string[]>(() => load("recentRepos", []));
+  const [recentQueries, setRecentQueries] = useState<Record<string, string[]>>(() => load("recentQueries", {}));
   const [issues, setIssues] = useState<GitIssue[] | "loading" | string | null>(null);
   const [prBlast, setPrBlast] = useState<PrBlast | null>(null);
   const [copied, setCopied] = useState(false);
   const [packCopied, setPackCopied] = useState(false);
   const [mcpCopied, setMcpCopied] = useState(false);
   const [showToken, setShowToken] = useState(false);
+  const [showDaemon, setShowDaemon] = useState(false);
+  const [daemonUrl, setDaemonUrl] = useState<string>(() => load("daemonUrl", "http://127.0.0.1:7777"));
+  const [daemonState, setDaemonState] = useState<{
+    connected: boolean;
+    busy: boolean;
+    error: string | null;
+    repos: string[];
+    selectedRepo: string;
+    query: string;
+    result: {
+      stage: string;
+      query_ms: number;
+      diagnostics?: { confidence?: number | null; confidence_band?: string; guidance?: string };
+      hits: { id: string; path: string; qualname: string; start_line: number; end_line: number; score: number; reasons?: string[]; callers?: string[]; callees?: string[] }[];
+      co_changes?: { path: string; shared_commits: number; with: string }[];
+      related_tests?: { path: string; reasons: string[] }[];
+    } | null;
+  }>({ connected: false, busy: false, error: null, repos: [], selectedRepo: "", query: "", result: null });
   const [token, setToken] = useState<string>(() => {
     try { return sessionStorage.getItem("allfather_gh_pat") ?? ""; } catch { return ""; }
   });
@@ -531,6 +550,78 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   useEffect(() => {
     if (!isPrivate && serverOn && semanticOn && w.serverReady) w.warm();
   }, [w.loading, isPrivate, serverOn, semanticOn, w.serverReady]);
+
+  // Remember recent non-trivial queries per repository in localStorage.
+  useEffect(() => {
+    if (!info || !query.trim() || query.trim().length < 6) return;
+    const repoKey = info.repo;
+    const trimmed = query.trim().slice(0, 140);
+    const t = setTimeout(() => {
+      setRecentQueries((prev) => {
+        const cur = prev[repoKey] ?? [];
+        const nextList = [trimmed, ...cur.filter((q) => q !== trimmed)].slice(0, 6);
+        const next = { ...prev, [repoKey]: nextList };
+        save("recentQueries", next);
+        return next;
+      });
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [query, info?.repo]);
+
+  const connectDaemon = async (urlText = daemonUrl) => {
+    const clean = urlText.trim().replace(/\/+$/, "");
+    if (!/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?$/i.test(clean)) {
+      setDaemonState((s) => ({ ...s, connected: false, error: "Daemon URL must be http://127.0.0.1:<port> or http://localhost:<port>." }));
+      return;
+    }
+    save("daemonUrl", clean);
+    setDaemonState((s) => ({ ...s, busy: true, error: null }));
+    try {
+      const r = await fetch(`${clean}/health`);
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const body = (await r.json()) as { status?: string; repos?: string[] };
+      const repos = Array.isArray(body.repos) ? body.repos : [];
+      setDaemonState((s) => ({
+        ...s,
+        connected: true,
+        busy: false,
+        error: null,
+        repos,
+        selectedRepo: s.selectedRepo && repos.includes(s.selectedRepo) ? s.selectedRepo : (repos[0] ?? ""),
+      }));
+    } catch {
+      setDaemonState((s) => ({
+        ...s,
+        connected: false,
+        busy: false,
+        error: "Could not reach local daemon. Start it with: allfather serve --watch",
+      }));
+    }
+  };
+
+  const runDaemonLocate = async (e?: Event) => {
+    e?.preventDefault();
+    const q = daemonState.query.trim();
+    if (!daemonState.connected || !q) return;
+    const clean = daemonUrl.trim().replace(/\/+$/, "");
+    setDaemonState((s) => ({ ...s, busy: true, error: null }));
+    try {
+      const r = await fetch(`${clean}/locate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: q, repo: daemonState.selectedRepo || undefined, top_k: 10 }),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const data = await r.json();
+      setDaemonState((s) => ({ ...s, busy: false, error: null, result: data }));
+    } catch (err) {
+      setDaemonState((s) => ({
+        ...s,
+        busy: false,
+        error: err instanceof Error ? err.message : "Daemon request failed",
+      }));
+    }
+  };
 
   // The one place searches start from: typing, chips, the semantic switch and new repositories.
   useEffect(() => {
@@ -834,6 +925,10 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
             ))}
           </div>
           <span class="toolbar-links">
+            <button class={`link-btn${daemonState.connected ? " on" : ""}`} type="button" aria-expanded={showDaemon} onClick={() => setShowDaemon(!showDaemon)}
+              title="Connect to a local `allfather serve --watch` daemon on 127.0.0.1 for massive private monorepos with Epzero HNSW and Git history">
+              {daemonState.connected ? "Local daemon ✓" : "Local daemon"}
+            </button>
             <button class={`link-btn${token.trim() ? " on" : ""}`} type="button" aria-expanded={showToken} onClick={() => setShowToken(!showToken)}>
               {token.trim() ? "Private token ✓" : "Private repo token"}
             </button>
@@ -851,6 +946,75 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
             </label>
           </span>
         </div>
+        {showDaemon && (
+          <div class="daemon-panel" style={{ marginTop: "0.75rem" }}>
+            <div class="input-row">
+              <input
+                type="text"
+                value={daemonUrl}
+                onInput={(e) => setDaemonUrl(e.currentTarget.value)}
+                placeholder="http://127.0.0.1:7777"
+                autoComplete="off"
+                spellcheck={false}
+                aria-label="Local Allfather daemon URL"
+              />
+              <button class="btn primary" type="button" disabled={daemonState.busy} onClick={() => void connectDaemon()}>
+                {daemonState.busy ? "Connecting…" : daemonState.connected ? "Reconnect" : "Connect"}
+              </button>
+            </div>
+            <p class="muted small" style={{ marginTop: "0.35rem" }}>
+              Run <code>allfather serve --watch</code> locally to search huge private monorepos with Epzero HNSW, trigram regex, and Git co-change—zero code leaves your machine.
+            </p>
+            {daemonState.error && <p class="note error">{daemonState.error}</p>}
+            {daemonState.connected && (
+              <div style={{ marginTop: "0.6rem" }}>
+                <div class="row-between" style={{ marginBottom: "0.45rem" }}>
+                  <span class="daemon-badge"><span class="daemon-dot" aria-hidden="true" />Connected ({daemonState.repos.length} repo{daemonState.repos.length === 1 ? "" : "s"})</span>
+                  <div class="chips">
+                    {daemonState.repos.map((r) => (
+                      <button key={r} type="button" class={`chip${daemonState.selectedRepo === r ? " accent" : ""}`}
+                        onClick={() => setDaemonState((s) => ({ ...s, selectedRepo: r }))}>{r}</button>
+                    ))}
+                  </div>
+                </div>
+                <div class="input-row">
+                  <input
+                    type="text"
+                    value={daemonState.query}
+                    onInput={(e) => setDaemonState((s) => ({ ...s, query: e.currentTarget.value }))}
+                    onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void runDaemonLocate(); } }}
+                    placeholder="Describe a bug to locate via your local daemon…"
+                    aria-label="Local daemon bug report"
+                  />
+                  <button class="btn" type="button" disabled={daemonState.busy || !daemonState.query.trim()} onClick={() => void runDaemonLocate()}>
+                    Locate locally
+                  </button>
+                </div>
+                {daemonState.result && (
+                  <div style={{ marginTop: "0.65rem" }}>
+                    <p class="small muted">
+                      Stage: <b>{daemonState.result.stage}</b> · {daemonState.result.query_ms} ms
+                      {daemonState.result.diagnostics?.guidance ? ` · ${daemonState.result.diagnostics.guidance}` : ""}
+                    </p>
+                    <ol class="hits" style={{ marginTop: "0.45rem" }}>
+                      {daemonState.result.hits.slice(0, 8).map((h, i) => (
+                        <li key={h.id} class="file-hit">
+                          <div class="hit-head static">
+                            <span class="rank">{i + 1}</span>
+                            <span class="hit-main">
+                              <span class="qual">{h.qualname}</span>
+                              <span class="path">{h.path}:{h.start_line}-{h.end_line}</span>
+                            </span>
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
         {showToken && (
           <div class="token-panel" style={{ marginTop: "0.75rem" }}>
             <div class="input-row">
@@ -958,6 +1122,24 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
                 <button key={tok} class="chip" type="button" title={tip} onClick={() => insertFilter(tok)}>{tok}</button>
               ))}
             </div>
+            {(recentQueries[info.repo] ?? []).length > 0 && (
+              <div class="chips" aria-label="Recent queries">
+                <span class="muted small">Recent:</span>
+                {(recentQueries[info.repo] ?? []).map((rq) => (
+                  <button key={rq} class="chip recent" type="button" title={rq} onClick={() => setQuery(rq, "preset")}>
+                    {rq.length > 48 ? `${rq.slice(0, 48)}…` : rq}
+                  </button>
+                ))}
+                <button class="link-btn" type="button" onClick={() => {
+                  setRecentQueries((prev) => {
+                    const next = { ...prev };
+                    delete next[info.repo];
+                    save("recentQueries", next);
+                    return next;
+                  });
+                }}>Clear</button>
+              </div>
+            )}
             <div class="toolbar">
               <Seg small label="Result granularity" value={view} onChange={setView} options={[["functions", "Functions"], ["files", "Files"]] as const} />
               <label class="switch" hidden={!w.stages?.rerank} title="Re-read the top candidates with a small language model (downloaded once, then cached)">

@@ -1,4 +1,4 @@
-// Zero-dependency VS Code / Cursor extension wrapping Allfather's CLI & 9-tool MCP server.
+// Zero-dependency VS Code / Cursor extension wrapping Allfather's CLI & 10-tool MCP server.
 const vscode = require("vscode");
 const { execFile } = require("node:child_process");
 const path = require("node:path");
@@ -179,6 +179,23 @@ function activate(context) {
       } catch (err) {
         output.appendLine(String(err));
         vscode.window.showErrorMessage(`Allfather impact failed: ${err.message}`);
+      }
+    }),
+
+    vscode.commands.registerCommand("allfather.doctor", async () => {
+      const root = workspaceRoot();
+      if (!root) return;
+      try {
+        const res = await runAllfatherJson(["doctor", "--path", root], root);
+        output.clear();
+        output.appendLine(`=== Allfather Doctor (v${res.version}) ===`);
+        output.appendLine(JSON.stringify(res, null, 2));
+        output.show(true);
+        const status = res.ok ? "Allfather environment OK" : "Allfather found setup hints (see Output)";
+        vscode.window.showInformationMessage(status);
+      } catch (err) {
+        output.appendLine(String(err));
+        vscode.window.showErrorMessage(`Allfather doctor failed: ${err.message}`);
       }
     }),
   );

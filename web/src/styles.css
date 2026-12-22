@@ -922,3 +922,57 @@ details > summary { cursor: pointer; color: var(--accent); font-size: 13.5px; fo
     @keyframes rise-in { from { opacity: .2; translate: 0 22px; } }
   }
 }
+
+/* Smooth UI transitions, micro-interactions, and rendering performance */
+.hits > li { content-visibility: auto; contain-intrinsic-size: auto 76px; }
+.daemon-panel, .token-panel {
+  border-top: 1px solid var(--line);
+  padding-top: 0.75rem;
+}
+.daemon-badge {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  padding: 0.18rem 0.55rem; border-radius: 999px;
+  border: 1px solid var(--gold-line); background: var(--gold-bg);
+  font-size: 0.78rem; font-weight: 500;
+}
+.daemon-dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: #34d399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chip, .btn, .link-btn, .hit-head, .card {
+    transition: transform 160ms cubic-bezier(.2, .8, .2, 1),
+                border-color 180ms ease,
+                background-color 180ms ease,
+                box-shadow 200ms ease,
+                color 160ms ease;
+  }
+  .chip:hover:not(:disabled), .btn:hover:not(:disabled) {
+    transform: translateY(-1px);
+  }
+  .chip:active:not(:disabled), .btn:active:not(:disabled) {
+    transform: translateY(0);
+  }
+  .token-panel, .daemon-panel, .gpu-hint, .confidence {
+    animation: panel-in 220ms cubic-bezier(.2, .8, .2, 1) both;
+  }
+  .hits > li {
+    animation: hit-in 240ms cubic-bezier(.2, .8, .2, 1) both;
+  }
+  .page-home > *, .page-benchmarks > *, .page-explore > *, .page-how > *, .page-case > *, .page-privacy > * {
+    animation: page-in 240ms cubic-bezier(.2, .8, .2, 1) both;
+  }
+  @keyframes panel-in {
+    from { opacity: 0; transform: translateY(-4px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes hit-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+  @keyframes page-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}

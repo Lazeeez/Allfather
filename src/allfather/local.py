@@ -867,6 +867,7 @@ def _build_guidance(
 
 
 _CACHE_SCHEMA_VERSION = "v3"
+_SNAPSHOT_SCHEMA_VERSION = "s1"
 
 
 def _default_local_cache_path(root: Path) -> Path:
@@ -876,6 +877,10 @@ def _default_local_cache_path(root: Path) -> Path:
     )
     key = hashlib.blake2b(str(root).encode("utf-8", "replace"), digest_size=12).hexdigest()
     return base / f"{key}.sqlite"
+
+
+def _snapshot_cache_path(root: Path) -> Path:
+    return _default_local_cache_path(root).with_suffix(".snap.pkl")
 
 
 class _LocalDiskCache:
@@ -1375,6 +1380,32 @@ class LocalEngine:
             }
             return self._view, (time.perf_counter() - t0) * 1000.0
 
+        sig_digest = hashlib.blake2b(
+            repr(sig).encode("utf-8", "replace"), digest_size=12
+        ).hexdigest()
+        snap_path = _snapshot_cache_path(self.root) if self.persist_cache else None
+        if snap_path is not None and snap_path.is_file() and reparsed == 0:
+            try:
+                cached_snap = pickle.loads(snap_path.read_bytes())
+                if (
+                    isinstance(cached_snap, dict)
+                    and cached_snap.get("version") == _SNAPSHOT_SCHEMA_VERSION
+                    and cached_snap.get("sig_digest") == sig_digest
+                ):
+                    self._vocab = cached_snap["vocab"]
+                    view = cached_snap["view"]
+                    self._view = view
+                    self._view_signature = sig
+                    self._last_stats = {
+                        "files_reparsed": 0,
+                        "files_reused": reused,
+                        "units_embedded": 0,
+                        "snapshot_cache_hit": 1,
+                    }
+                    return view, (time.perf_counter() - t0) * 1000.0
+            except Exception:
+                pass
+
         units: list[LocalUnit] = []
         module_units: list[LocalUnit] = []
         files: list[str] = []
@@ -1501,6 +1532,22 @@ class LocalEngine:
             "files_reused": reused,
             "units_embedded": embedded_new,
         }
+        if snap_path is not None and n_docs >= 32 and ann_index is None:
+            with contextlib.suppress(Exception):
+                snap_path.parent.mkdir(parents=True, exist_ok=True)
+                tmp_snap = snap_path.with_suffix(".snap.tmp")
+                tmp_snap.write_bytes(
+                    pickle.dumps(
+                        {
+                            "version": _SNAPSHOT_SCHEMA_VERSION,
+                            "sig_digest": sig_digest,
+                            "vocab": self._vocab,
+                            "view": view,
+                        },
+                        protocol=pickle.HIGHEST_PROTOCOL,
+                    )
+                )
+                tmp_snap.replace(snap_path)
         return view, (time.perf_counter() - t0) * 1000.0
 
     def status(self, *, include_tests: bool = False, scope: str | None = None) -> dict[str, Any]:
