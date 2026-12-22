@@ -1928,30 +1928,33 @@ class LocalEngine:
                 u = view.units[int(rows[pos])]
                 funcs_by_file.setdefault(u.path, []).append(u.qualname)
             if ce_by_pos:
-                # Propagate Stage-3 Cross-Encoder reranking into file rankings (mirrors web rerankFiles).
+                # Propagate Stage-3 Cross-Encoder reranking into file rankings using scale-free
+                # log-rank scores across ALL reranked positions (never truncating at 30 functions or
+                # letting sharp fine-tuned logits override Stage-2 file recall).
                 base_file_score: dict[str, float] = {
                     view.files[int(frows[i])]: float(fscores[i]) for i in range(len(frows))
                 }
                 ce_file_best: dict[str, float] = {}
-                for rank_i, pos in enumerate(order[: min(len(order), max(top_k_results * 3, 30))]):
+                for rank_i, pos in enumerate(order):
                     p_int = int(pos)
                     if p_int in ce_by_pos:
                         fpath = view.units[int(rows[p_int])].path
-                        # Combine CE logit with reranked position bonus
-                        val = ce_by_pos[p_int] - 0.15 * math.log1p(rank_i + 1)
+                        val = -math.log1p(rank_i + 1)
                         if fpath not in ce_file_best or val > ce_file_best[fpath]:
                             ce_file_best[fpath] = val
                 all_fpaths = list(dict.fromkeys([*ce_file_best.keys(), *base_file_score.keys()]))
                 if all_fpaths:
+                    b_min = min(base_file_score.values()) if base_file_score else -5.0
+                    c_min = min(ce_file_best.values()) if ce_file_best else -5.0
                     b_vals = np.array(
-                        [base_file_score.get(p, -5.0) for p in all_fpaths], dtype=np.float64
+                        [base_file_score.get(p, b_min - 0.5) for p in all_fpaths], dtype=np.float64
                     )
                     c_vals = np.array(
-                        [ce_file_best.get(p, -5.0) for p in all_fpaths], dtype=np.float64
+                        [ce_file_best.get(p, c_min - 0.5) for p in all_fpaths], dtype=np.float64
                     )
                     b_std = float(b_vals.std()) or 1.0
                     c_std = float(c_vals.std()) or 1.0
-                    comb = 0.35 * ((b_vals - b_vals.mean()) / b_std) + 0.65 * (
+                    comb = 0.50 * ((b_vals - b_vals.mean()) / b_std) + 0.50 * (
                         (c_vals - c_vals.mean()) / c_std
                     )
                     ranked_f = sorted(

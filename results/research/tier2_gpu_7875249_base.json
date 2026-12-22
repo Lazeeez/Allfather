@@ -1,0 +1,38 @@
+{
+  "job_id": "7875249",
+  "cluster": "PACE-ICE (coc-gpu A100)",
+  "date": "2026-12-22",
+  "n": 93,
+  "tier2_ast_grammars": ["cpp", "csharp", "ruby", "php"],
+  "dense_model": "jinaai/jina-code-embeddings-0.5b",
+  "rerank_enabled": true,
+  "rerank_adapter": "base",
+  "cluster": true,
+  "boost_history": false,
+  "overall_function": {
+    "n": 93, "mrr": 0.543, "recall@1": 0.1834, "hit@1": 0.4194, "all@1": 0.0645,
+    "recall@5": 0.4542, "hit@5": 0.7312, "all@5": 0.2366,
+    "recall@10": 0.5671, "hit@10": 0.8172, "all@10": 0.3226
+  },
+  "overall_file": {
+    "n": 93, "mrr": 0.6858, "recall@1": 0.509, "hit@1": 0.5484, "all@1": 0.4731,
+    "recall@5": 0.8056, "hit@5": 0.8602, "all@5": 0.7634,
+    "recall@10": 0.853, "hit@10": 0.9032, "all@10": 0.7957
+  },
+  "by_language": {
+    "cpp": {"n": 21, "mrr": 0.4129, "recall@1": 0.1706, "hit@1": 0.2857, "all@1": 0.0952, "recall@5": 0.4206, "hit@5": 0.5714, "all@5": 0.2857, "recall@10": 0.5317, "hit@10": 0.6667, "all@10": 0.381},
+    "csharp": {"n": 16, "mrr": 0.4392, "recall@1": 0.1115, "hit@1": 0.3125, "all@1": 0.0, "recall@5": 0.4001, "hit@5": 0.625, "all@5": 0.1875, "recall@10": 0.499, "hit@10": 0.6875, "all@10": 0.3125},
+    "kotlin": {"n": 17, "mrr": 0.6496, "recall@1": 0.298, "hit@1": 0.5294, "all@1": 0.1765, "recall@5": 0.6343, "hit@5": 0.8824, "all@5": 0.4118, "recall@10": 0.7314, "hit@10": 0.9412, "all@10": 0.5294},
+    "php": {"n": 16, "mrr": 0.5517, "recall@1": 0.1464, "hit@1": 0.375, "all@1": 0.0, "recall@5": 0.4485, "hit@5": 0.8125, "all@5": 0.1875, "recall@10": 0.5762, "hit@10": 0.9375, "all@10": 0.25},
+    "ruby": {"n": 23, "mrr": 0.649, "recall@1": 0.1859, "hit@1": 0.5652, "all@1": 0.0435, "recall@5": 0.3933, "hit@5": 0.7826, "all@5": 0.1304, "recall@10": 0.5189, "hit@10": 0.8696, "all@10": 0.1739}
+  },
+  "by_language_file": {
+    "cpp": {"n": 21, "mrr": 0.7302, "recall@1": 0.5635, "hit@1": 0.6667, "all@1": 0.4762, "recall@5": 0.7063, "hit@5": 0.8095, "all@5": 0.619, "recall@10": 0.7222, "hit@10": 0.8095, "all@10": 0.619},
+    "csharp": {"n": 16, "mrr": 0.5148, "recall@1": 0.3125, "hit@1": 0.3125, "all@1": 0.3125, "recall@5": 0.7188, "hit@5": 0.75, "all@5": 0.6875, "recall@10": 0.8125, "hit@10": 0.875, "all@10": 0.75},
+    "kotlin": {"n": 17, "mrr": 0.7667, "recall@1": 0.5882, "hit@1": 0.6471, "all@1": 0.5294, "recall@5": 0.8382, "hit@5": 0.9412, "all@5": 0.7647, "recall@10": 0.8824, "hit@10": 0.9412, "all@10": 0.8235},
+    "php": {"n": 16, "mrr": 0.6771, "recall@1": 0.4375, "hit@1": 0.4375, "all@1": 0.4375, "recall@5": 0.9583, "hit@5": 1.0, "all@5": 0.9375, "recall@10": 0.9792, "hit@10": 1.0, "all@10": 0.9375},
+    "ruby": {"n": 23, "mrr": 0.7106, "recall@1": 0.587, "hit@1": 0.6087, "all@1": 0.5652, "recall@5": 0.8261, "hit@5": 0.8261, "all@5": 0.8261, "recall@10": 0.8913, "hit@10": 0.913, "all@10": 0.8696}
+  },
+  "tier2_calibration": {"a": 1.4246, "b": 0.0476, "n": 86, "raw_brier": 0.1383, "calibrated_brier": 0.1321},
+  "elapsed_s": 550.6
+}
