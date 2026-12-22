@@ -192,6 +192,7 @@ def evaluate_tier2(
     work_dir: Path,
     out_dir: Path,
     *,
+    rerank: bool = False,
     rerank_adapter: Path | None = None,
     rerank_depth: int = 80,
     use_dense: bool = False,
@@ -217,7 +218,7 @@ def evaluate_tier2(
 
         dense_enc = SentenceEncoder()
     shared_ce = None
-    if rerank_adapter is not None:
+    if rerank or rerank_adapter is not None:
         from allfather.rank.cross_encoder import CrossEncoder
 
         shared_ce = CrossEncoder(adapter=rerank_adapter)
@@ -257,6 +258,8 @@ def evaluate_tier2(
             if shared_ce is not None:
                 eng._ce = shared_ce
                 eng._ce_loaded = True
+                if eng.rerank_adapter is None:
+                    eng.rerank_adapter = Path("base-qwen3-reranker")
             loc = eng.locate(
                 str(bug["text"]),
                 top_k_results=10,
@@ -300,7 +303,10 @@ def evaluate_tier2(
         "n": len(fn_scores_all),
         "tier2_ast_grammars": tier2_ast.installed_tier2_grammars(),
         "dense_model": getattr(dense_enc, "name", None),
-        "rerank_adapter": str(rerank_adapter) if rerank_adapter else None,
+        "rerank_enabled": shared_ce is not None,
+        "rerank_adapter": str(rerank_adapter)
+        if rerank_adapter
+        else ("base" if shared_ce else None),
         "cluster": cluster,
         "boost_history": boost_history,
         "overall_function": aggregate(fn_scores_all, ks) if fn_scores_all else {},
@@ -362,6 +368,7 @@ def main() -> int:
         bugs,
         args.work_dir,
         args.out,
+        rerank=args.rerank,
         rerank_adapter=adapter,
         rerank_depth=args.rerank_depth,
         use_dense=args.dense,

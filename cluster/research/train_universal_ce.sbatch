@@ -20,7 +20,7 @@ mkdir -p "$OUT_DIR" "$WORK/out"
 export HF_CLI="$(command -v "$REPO/.venv/bin/hf" || command -v hf)"
 . "$REPO/cluster/stage_models.sh"
 nvidia-smi -L
-stage_models "$BASE_MODEL"
+stage_models "$BASE_MODEL" "jinaai/jina-code-embeddings-0.5b"
 
 cleanup() {
   cp -rf "$WORK/out/ce_universal" "$OUT_DIR/" 2>/dev/null || true

@@ -29,6 +29,9 @@ cleanup() {
 trap cleanup EXIT
 
 cd "$REPO"
+ADAPTER_ARG=()
+[ -n "${RERANK_ADAPTER:-}" ] && [ -d "${RERANK_ADAPTER}" ] && ADAPTER_ARG=(--rerank-adapter "$RERANK_ADAPTER")
+
 # Optional: if `allfather[languages]` is installed in .venv, Tier-2 uses full Tree-sitter AST!
 "$REPO/.venv/bin/python" scripts/tier2_benchmark.py \
   --out "$WORK/out" \
@@ -37,4 +40,5 @@ cd "$REPO"
   --dense \
   --rerank \
   --rerank-depth "${RERANK_DEPTH:-80}" \
-  --cluster
+  --cluster \
+  "${ADAPTER_ARG[@]}"

@@ -979,18 +979,26 @@ class _LocalDiskCache:
 
 
 def default_reranker_adapter() -> Path | None:
-    """Locate the shipped multilingual Qwen3 LoRA adapter when present locally."""
+    """Locate the shipped multilingual Qwen3 LoRA adapter when both config and weights exist."""
     env = os.environ.get("ALLFATHER_RERANK_ADAPTER")
     if env:
         p = Path(env)
-        return p if p.exists() else None
+        if (p / "adapter_config.json").is_file() and (
+            (p / "adapter_model.safetensors").is_file() or (p / "adapter_model.bin").is_file()
+        ):
+            return p
+        return None
     repo_root = Path(__file__).resolve().parents[2]
     for cand in (
+        repo_root / "models" / "ce_universal",
         repo_root / "models" / "ce_multi" / "A" / "foldall",
         repo_root / "models" / "ce_adapter",
+        Path.cwd() / "models" / "ce_universal",
         Path.cwd() / "models" / "ce_multi" / "A" / "foldall",
     ):
-        if (cand / "adapter_config.json").is_file():
+        if (cand / "adapter_config.json").is_file() and (
+            (cand / "adapter_model.safetensors").is_file() or (cand / "adapter_model.bin").is_file()
+        ):
             return cand
     return None
 
