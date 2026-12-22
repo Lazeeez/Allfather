@@ -28,26 +28,25 @@ nvidia-smi -L
 stage_models "$MODEL"
 
 PORT=$((22000 + ${SLURM_JOB_ID:-$$} % 10000))
-VLLM_LOG="$WORK/vllm.log"
+VLLM_LOG="$OUT_DIR/vllm.log"
 "$VLLM_ENV/bin/vllm" serve "$MODEL" ${REVISION:+--revision "$REVISION"} \
-  --tensor-parallel-size "${GPUS:-1}" --max-model-len "${CONTEXT:-65536}" \
-  --gpu-memory-utilization 0.92 \
+  --tensor-parallel-size "${GPUS:-1}" --max-model-len "${CONTEXT:-32768}" \
+  --gpu-memory-utilization "${GPU_MEM:-0.90}" \
   --enable-auto-tool-choice --tool-call-parser "$PARSER" \
   --served-model-name "$MODEL" --host 127.0.0.1 --port "$PORT" > "$VLLM_LOG" 2>&1 &
 SERVER=$!
 cleanup() {
   kill "$SERVER" 2>/dev/null || true
-  [ -f "$VLLM_LOG" ] && tail -n 300 "$VLLM_LOG" > "$OUT_DIR/vllm_tail.log" 2>/dev/null || true
   rm -rf "$WORK" "${HF_HOME:-}"
 }
 trap cleanup EXIT TERM INT
 
 for _ in $(seq 1 180); do
   curl -sf "http://127.0.0.1:$PORT/health" > /dev/null && break
-  kill -0 "$SERVER" 2>/dev/null || { tail -40 "$VLLM_LOG"; exit 1; }
+  kill -0 "$SERVER" 2>/dev/null || { tail -n 120 "$VLLM_LOG"; exit 1; }
   sleep 10
 done
-curl -sf "http://127.0.0.1:$PORT/health" > /dev/null || { tail -40 "$VLLM_LOG"; exit 1; }
+curl -sf "http://127.0.0.1:$PORT/health" > /dev/null || { tail -n 120 "$VLLM_LOG"; exit 1; }
 
 export OPEN_MODEL_URL="http://127.0.0.1:$PORT"
 cd "$REPO"
