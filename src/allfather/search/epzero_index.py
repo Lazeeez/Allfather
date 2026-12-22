@@ -159,3 +159,47 @@ class EpzeroVectorIndex:
         if not hasattr(self._index, "maintain"):
             return None
         return self._index.maintain(dry_run=dry_run)
+
+
+class EpzeroMultiVectorIndex:
+    """Late-interaction multi-view index backed by `epzero.MultiVectorIndex` (or NumPy MaxSim fallback).
+
+    Stores multiple semantic views per function (e.g. signature+path, docstring/error strings,
+    and full body) and scores queries with ColBERT-style MaxSim so long functions never dilute
+    their signature or error-message signal.
+    """
+
+    def __init__(self, native: Any | None, views: list[np.ndarray]) -> None:
+        self._native = native
+        self._views = views
+
+    @classmethod
+    def build(
+        cls,
+        views_per_doc: list[np.ndarray],
+        *,
+        backend: Any | None = None,
+    ) -> EpzeroMultiVectorIndex:
+        mod = _load_backend(backend)
+        native = None
+        if mod is not None and hasattr(mod, "MultiVectorIndex"):
+            try:
+                mv = mod.MultiVectorIndex()
+                if hasattr(mv, "add"):
+                    for doc_id, mat in enumerate(views_per_doc):
+                        arr = np.ascontiguousarray(mat, dtype=np.float32)
+                        if arr.ndim == 2 and arr.shape[0] > 0:
+                            mv.add(doc_id, arr)
+                    native = mv
+            except Exception:
+                native = None
+        return cls(native, [np.ascontiguousarray(v, dtype=np.float32) for v in views_per_doc])
+
+    def maxsim_scores(self, query_vec: np.ndarray) -> np.ndarray:
+        """Compute per-document MaxSim cosine score `max_v (doc_view_v @ query_vec)`."""
+        q = np.asarray(query_vec, dtype=np.float32).reshape(-1)
+        out = np.full(len(self._views), -1.0, dtype=np.float32)
+        for i, mat in enumerate(self._views):
+            if mat.ndim == 2 and mat.shape[0] > 0 and mat.shape[1] == q.shape[0]:
+                out[i] = float((mat @ q).max())
+        return out

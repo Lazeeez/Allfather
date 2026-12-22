@@ -28,8 +28,8 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from allfather.eval.metrics import QueryScore, aggregate, score  # noqa: E402
-from allfather.local import LocalEngine, default_assets_dir  # noqa: E402
-from allfather.parsing import universal  # noqa: E402
+from allfather.local import LocalEngine, default_assets_dir, default_reranker_adapter  # noqa: E402
+from allfather.parsing import tier2_ast, universal  # noqa: E402
 
 DEFAULT_TIER2_REPOS: dict[str, tuple[str, ...]] = {
     "cpp": ("fmtlib/fmt", "nlohmann/json"),
@@ -187,7 +187,16 @@ def fit_platt_calibration(probs: list[float], labels: list[int]) -> dict[str, fl
     }
 
 
-def evaluate_tier2(bugs: list[dict[str, Any]], work_dir: Path, out_dir: Path) -> dict[str, Any]:
+def evaluate_tier2(
+    bugs: list[dict[str, Any]],
+    work_dir: Path,
+    out_dir: Path,
+    *,
+    rerank_adapter: Path | None = None,
+    rerank_depth: int = 50,
+    cluster: bool = False,
+    boost_history: bool = False,
+) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     clones_dir = work_dir / "tier2-clones"
     assets = default_assets_dir()
@@ -222,8 +231,19 @@ def evaluate_tier2(bugs: list[dict[str, Any]], work_dir: Path, out_dir: Path) ->
                     continue
             if _git(clone_dir, "checkout", "-q", "--force", str(bug["base_commit"])) is None:
                 continue
-            eng = LocalEngine(clone_dir, assets_dir=assets, persist_cache=False)
-            loc = eng.locate(str(bug["text"]), top_k_results=10)
+            eng = LocalEngine(
+                clone_dir,
+                assets_dir=assets,
+                persist_cache=False,
+                rerank_adapter=rerank_adapter,
+                rerank_depth=rerank_depth,
+            )
+            loc = eng.locate(
+                str(bug["text"]),
+                top_k_results=10,
+                cluster=cluster,
+                boost_history=boost_history,
+            )
             ranked_fns = [h.id for h in loc.hits[:10]]
             ranked_files = [f.path for f in loc.files[:10]]
             bid = str(bug["id"])
@@ -253,6 +273,10 @@ def evaluate_tier2(bugs: list[dict[str, Any]], work_dir: Path, out_dir: Path) ->
 
     summary = {
         "n": len(fn_scores_all),
+        "tier2_ast_grammars": tier2_ast.installed_tier2_grammars(),
+        "rerank_adapter": str(rerank_adapter) if rerank_adapter else None,
+        "cluster": cluster,
+        "boost_history": boost_history,
         "overall_function": aggregate(fn_scores_all, ks) if fn_scores_all else {},
         "overall_file": aggregate(file_scores_all, ks) if file_scores_all else {},
         "by_language": {lang: aggregate(sc, ks) for lang, sc in sorted(by_lang.items()) if sc},
@@ -274,6 +298,15 @@ def main() -> int:
     )
     ap.add_argument("--per-repo", type=int, default=12)
     ap.add_argument("--languages", nargs="+", choices=list(DEFAULT_TIER2_REPOS))
+    ap.add_argument("--rerank", action="store_true", help="Enable Stage-3 Qwen3 LoRA cross-encoder")
+    ap.add_argument("--rerank-adapter", type=Path, help="Explicit LoRA adapter path")
+    ap.add_argument("--rerank-depth", type=int, default=50)
+    ap.add_argument(
+        "--cluster", action="store_true", help="Enable deterministic multi-file cluster expansion"
+    )
+    ap.add_argument(
+        "--boost-history", action="store_true", help="Enable historical fix-commit prior"
+    )
     args = ap.parse_args()
 
     t0 = time.perf_counter()
@@ -290,7 +323,16 @@ def main() -> int:
             "\n".join(json.dumps(b) for b in bugs) + ("\n" if bugs else ""),
             encoding="utf-8",
         )
-    summary = evaluate_tier2(bugs, args.work_dir, args.out)
+    adapter = args.rerank_adapter or (default_reranker_adapter() if args.rerank else None)
+    summary = evaluate_tier2(
+        bugs,
+        args.work_dir,
+        args.out,
+        rerank_adapter=adapter,
+        rerank_depth=args.rerank_depth,
+        cluster=args.cluster,
+        boost_history=args.boost_history,
+    )
     summary["elapsed_s"] = round(time.perf_counter() - t0, 1)
     (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))

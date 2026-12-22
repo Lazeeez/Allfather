@@ -557,6 +557,8 @@ def cmd_locate(args: argparse.Namespace) -> None:
         scope=args.scope,
         include_text=args.context_pack or args.with_source,
         listwise=args.listwise,
+        boost_history=args.boost_history,
+        cluster=args.cluster,
     )
     if fmt == "json":
         print(json.dumps(res.to_dict(include_text=args.with_source), indent=2))
@@ -868,6 +870,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         default_assets_dir,
         default_reranker_adapter,
     )
+    from allfather.parsing.tier2_ast import installed_tier2_grammars
     from allfather.search.epzero_index import epzero_available
     from allfather.search.onnx_dense import default_onnx_model_dir
 
@@ -943,6 +946,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         "extras": {
             "watchfiles": _has_mod("watchfiles"),
             "epzero": epzero_available(),
+            "tier2_ast_grammars": installed_tier2_grammars(),
             "onnxruntime": _has_mod("onnxruntime"),
             "onnx_model": str(onnx_dir) if onnx_dir else None,
             "torch": _has_mod("torch"),
@@ -993,6 +997,172 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         print("\nNext steps:")
         for h in hints:
             print(f"  - {h}")
+
+
+def cmd_benchmark_repo(args: argparse.Namespace) -> None:
+    """Self-benchmark Allfather on a local Git repository's own merged bug-fix history."""
+    import re as _re
+    import subprocess as _sp
+    import tempfile
+
+    import unidiff
+
+    from allfather.eval.metrics import QueryScore, aggregate, score
+    from allfather.local import LocalEngine, default_assets_dir, default_reranker_adapter
+    from allfather.parsing import universal
+
+    root = args.path.resolve()
+    if not (root / ".git").exists():
+        sys.exit(f"{root} is not a Git repository")
+
+    fix_re = _re.compile(r"\b(fix|bug|crash|regression|incorrect|prevent|resolve)\b", _re.I)
+    log = _sp.run(
+        ["git", "log", "--no-merges", f"-n{max(args.limit * 10, 120)}", "--format=%H\t%P\t%s"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+    )
+    if log.returncode != 0:
+        sys.exit("failed to read git log")
+
+    assets = (args.assets or default_assets_dir()).resolve()
+    adapter = (
+        args.rerank_adapter
+        if args.rerank_adapter
+        else (default_reranker_adapter() if args.rerank else None)
+    )
+    ks = (1, 5, 10)
+    fn_scores: list[QueryScore] = []
+    file_scores: list[QueryScore] = []
+    evaluated = 0
+    t0 = time.perf_counter()
+
+    with tempfile.TemporaryDirectory(prefix="allfather-bench-") as tmp:
+        wt = Path(tmp) / "wt"
+        for ln in log.stdout.decode("utf-8", "replace").splitlines():
+            if evaluated >= args.limit:
+                break
+            parts = ln.split("\t", 2)
+            if len(parts) != 3:
+                continue
+            fix_sha, parents_s, subject = parts
+            parents = parents_s.split()
+            if len(parents) != 1 or not fix_re.search(subject):
+                continue
+            base_sha = parents[0]
+            body = (
+                _sp.run(
+                    ["git", "show", "-s", "--format=%B", fix_sha],
+                    cwd=root,
+                    capture_output=True,
+                    check=False,
+                )
+                .stdout.decode("utf-8", "replace")
+                .strip()
+            )
+            if len(body) < 25:
+                continue
+            diff_raw = _sp.run(
+                ["git", "diff", "--unified=0", "--no-color", f"{base_sha}..{fix_sha}"],
+                cwd=root,
+                capture_output=True,
+                check=False,
+            ).stdout
+            if not diff_raw:
+                continue
+            try:
+                patch = unidiff.PatchSet.from_string(diff_raw.decode("utf-8", "replace"))
+            except Exception:
+                continue
+            gold_files: list[str] = []
+            gold_funcs: list[str] = []
+            for pf in patch:
+                if pf.is_added_file or pf.is_removed_file:
+                    continue
+                rel = (pf.path or "").replace("\\", "/")
+                if not rel or universal.is_universal_test_path(rel):
+                    continue
+                if universal.detect_language(rel, allow_tier3=False) is None:
+                    continue
+                blob = _sp.run(
+                    ["git", "show", f"{base_sha}:{rel}"], cwd=root, capture_output=True, check=False
+                ).stdout
+                if not blob or b"\0" in blob:
+                    continue
+                syms = universal.extract_universal_symbols(blob, rel)
+                touched = {
+                    hln.source_line_no
+                    for h in pf
+                    for hln in h
+                    if (hln.is_removed or hln.is_added) and hln.source_line_no is not None
+                }
+                matched = [
+                    f"{rel}::{s.qualname}"
+                    for s in syms
+                    if any(s.start_line <= t <= s.end_line for t in touched)
+                ]
+                if matched:
+                    gold_files.append(rel)
+                    gold_funcs.extend(matched)
+            if not gold_funcs or len(gold_files) > 5 or len(gold_funcs) > 10:
+                continue
+            if wt.exists():
+                _sp.run(
+                    ["git", "worktree", "remove", "--force", str(wt)],
+                    cwd=root,
+                    capture_output=True,
+                    check=False,
+                )
+            add_wt = _sp.run(
+                ["git", "worktree", "add", "--detach", str(wt), base_sha],
+                cwd=root,
+                capture_output=True,
+                check=False,
+            )
+            if add_wt.returncode != 0:
+                continue
+            try:
+                eng = LocalEngine(
+                    wt,
+                    assets_dir=assets,
+                    use_semantic=not args.no_semantic,
+                    persist_cache=False,
+                    rerank_adapter=adapter,
+                )
+                loc = eng.locate(body[:3000], top_k_results=10, cluster=args.cluster)
+                fn_scores.append(score([h.id for h in loc.hits[:10]], set(gold_funcs), ks))
+                file_scores.append(score([f.path for f in loc.files[:10]], set(gold_files), ks))
+                evaluated += 1
+            finally:
+                _sp.run(
+                    ["git", "worktree", "remove", "--force", str(wt)],
+                    cwd=root,
+                    capture_output=True,
+                    check=False,
+                )
+
+    report = {
+        "root": str(root),
+        "commits_evaluated": evaluated,
+        "elapsed_s": round(time.perf_counter() - t0, 1),
+        "function": aggregate(fn_scores, ks) if fn_scores else {"n": 0},
+        "file": aggregate(file_scores, ks) if file_scores else {"n": 0},
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return
+    print(
+        f"Allfather self-benchmark on {root} ({evaluated} fix commits in {report['elapsed_s']}s):"
+    )
+    if evaluated == 0:
+        print("  No qualifying bug-fix commits found in recent history.")
+        return
+    for label in ("function", "file"):
+        m = report[label]
+        print(
+            f"  {label:<9} hit@1={m['hit@1']:.3f}  hit@5={m['hit@5']:.3f}  "
+            f"hit@10={m['hit@10']:.3f}  mrr={m['mrr']:.3f}"
+        )
 
 
 def cmd_mcp(args: argparse.Namespace) -> None:
@@ -1171,6 +1341,16 @@ def main(argv: list[str] | None = None) -> None:
         help="opt-in Stage-4 BYOK/Ollama listwise reranking over top 10 candidates",
     )
     loc.add_argument(
+        "--boost-history",
+        action="store_true",
+        help="softly boost files touched by similar historical fix commits",
+    )
+    loc.add_argument(
+        "--cluster",
+        action="store_true",
+        help="promote tightly coupled call/import/co-change siblings into top-10 for multi-file bugs",
+    )
+    loc.add_argument(
         "--ann",
         choices=["auto", "exact", "epzero"],
         help="vector ANN backend (auto uses Epzero HNSW on large repos when installed)",
@@ -1336,6 +1516,20 @@ def main(argv: list[str] | None = None) -> None:
     doc.add_argument("--assets", type=Path)
     doc.add_argument("--json", action="store_true")
     doc.set_defaults(func=cmd_doctor)
+
+    bch = sub.add_parser(
+        "benchmark-repo",
+        help="self-benchmark Allfather on this local Git repo's own merged bug-fix history",
+    )
+    bch.add_argument("--path", "--repo", dest="path", type=Path, default=Path("."))
+    bch.add_argument("--limit", type=int, default=20, help="max fix commits to evaluate")
+    bch.add_argument("--no-semantic", action="store_true")
+    bch.add_argument("--rerank", action="store_true")
+    bch.add_argument("--rerank-adapter", type=Path)
+    bch.add_argument("--cluster", action="store_true")
+    bch.add_argument("--json", action="store_true")
+    bch.add_argument("--assets", type=Path)
+    bch.set_defaults(func=cmd_benchmark_repo)
 
     args = parser.parse_args(argv)
     args.func(args)

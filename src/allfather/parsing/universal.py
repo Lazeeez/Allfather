@@ -1300,7 +1300,10 @@ def analyze_universal(
     if not lines:
         return [], [], [], []
     clean = strip_comments_and_strings(lines, lang)
-    syms = _extract_symbols_from_lines(lines, clean, path, lang)
+    from allfather.parsing import tier2_ast
+
+    ast_syms = tier2_ast.extract_tier2_ast_symbols(source, path, lang)
+    syms = ast_syms if ast_syms else _extract_symbols_from_lines(lines, clean, path, lang)
     sites = _call_sites_from_clean(lines, clean, lang)
     imports = _imports_from_lines(lines)
     refs = _references_from_clean(clean, set(sites))
@@ -1308,12 +1311,21 @@ def analyze_universal(
 
 
 def extract_universal_symbols(source: bytes, path: str, lang: str | None = None) -> list[Symbol]:
-    """Extract symbols for ANY Tier-2 or Tier-3 language (falls back to clean structural blocks)."""
+    """Extract symbols for ANY Tier-2 or Tier-3 language (falls back to clean structural blocks).
+
+    Automatically upgrades C/C++, C#, Ruby, and PHP to true Tree-sitter AST parsing when
+    `allfather[languages]` is installed.
+    """
     lang = lang or detect_language(path, allow_tier3=True)
     if lang is None:
         return []
     if tier1.language_of(path) is not None:
         return tier1.extract_symbols(source, path)
+    from allfather.parsing import tier2_ast
+
+    ast_syms = tier2_ast.extract_tier2_ast_symbols(source, path, lang)
+    if ast_syms:
+        return ast_syms
     lines = source.decode("utf-8", "replace").splitlines()
     if not lines:
         return []

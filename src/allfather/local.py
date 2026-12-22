@@ -159,8 +159,24 @@ def default_assets_dir() -> Path:
     return repo_assets
 
 
+_STRING_LITERAL_RE = re.compile(r'["\']([^"\'\\\n]{6,80})["\']')
+
+
 def _unit_text(qualname: str, text: str) -> str:
     return f"{qualname}\n{text}"
+
+
+def _signature_view_text(u: LocalUnit) -> str:
+    """Focused semantic view (path, qualname, signature/header, error strings, callees)
+    so long functions do not dilute their signature or error-message signal."""
+    lines = [ln.strip() for ln in u.text.splitlines() if ln.strip()][:5]
+    lits = list(dict.fromkeys(_STRING_LITERAL_RE.findall(u.text)))[:6]
+    parts = [u.path, u.qualname, "\n".join(lines)]
+    if lits:
+        parts.append(" ".join(lits))
+    if u.calls:
+        parts.append("calls: " + " ".join(u.calls[:12]))
+    return "\n".join(parts)
 
 
 def _content_hash(text: str) -> bytes:
@@ -1000,7 +1016,9 @@ class LocalEngine:
     ann: str = field(default_factory=default_ann_mode)
     ann_threshold: int = field(default_factory=default_ann_threshold)
     ann_recall: float = 0.98
+    multi_view: bool = True
     _ann_backend: Any = field(default=None, init=False, repr=False)
+    _sig_vectors: dict[bytes, np.ndarray] = field(default_factory=dict, init=False, repr=False)
     _ranker: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _confidence: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _static: LocalStaticModel | None = field(default=None, init=False, repr=False)
@@ -1452,11 +1470,14 @@ class LocalEngine:
         lang_counts = Counter(
             universal.detect_language(f, allow_tier3=True) or "unknown" for f in view.files
         )
+        from allfather.parsing.tier2_ast import installed_tier2_grammars
+
         return {
             "root": str(self.root),
             "files_indexed": len(view.files),
             "units_indexed": len(view.units),
             "languages": dict(lang_counts.most_common()),
+            "tier2_ast_grammars": installed_tier2_grammars(),
             "semantic_ready": self._static is not None,
             "ann_backend": "epzero" if view.ann_index is not None else "exact",
             "ranker_ready": self._ranker is not None,
@@ -1477,6 +1498,8 @@ class LocalEngine:
         scope: str | None = None,
         include_text: bool = False,
         listwise: bool = False,
+        boost_history: bool = False,
+        cluster: bool = False,
     ) -> LocateResult:
         view, index_ms = self.sync(include_tests=include_tests, scope=scope)
         t0 = time.perf_counter()
@@ -1544,6 +1567,31 @@ class LocalEngine:
                 sem = (view.embeddings @ qvecs[0]).astype(np.float32)
                 title_sem = (view.embeddings @ qvecs[1]).astype(np.float32)
 
+            # Multi-view MaxSim recovery: prevent long functions from diluting signature/error-literal matches.
+            if self.multi_view and len(view.units):
+                mv_cands = set(top_k(lex, min(150, len(view.units))).tolist())
+                mv_cands.update(top_k(sem, min(120, len(view.units))).tolist())
+                mv_missing = [
+                    i
+                    for i in mv_cands
+                    if view.units[i].key not in self._sig_vectors
+                    and (view.units[i].end_line - view.units[i].start_line) >= 12
+                ]
+                if mv_missing:
+                    mv_texts = [_signature_view_text(view.units[i]) for i in mv_missing]
+                    mv_vecs = self._static.encode(mv_texts)
+                    for row_i, u_idx in enumerate(mv_missing):
+                        self._sig_vectors[view.units[u_idx].key] = mv_vecs[row_i]
+                for i in mv_cands:
+                    sv = self._sig_vectors.get(view.units[i].key)
+                    if sv is not None:
+                        s_q = float(sv @ qvecs[0])
+                        if s_q > float(sem[i]):
+                            sem[i] = np.float32(0.70 * float(sem[i]) + 0.30 * s_q)
+                        s_t = float(sv @ qvecs[1])
+                        if s_t > float(title_sem[i]):
+                            title_sem[i] = np.float32(0.70 * float(title_sem[i]) + 0.30 * s_t)
+
         onnx_enc = self._get_onnx_encoder()
         if onnx_enc is not None and view.units:
             cand_rows = set(top_k(lex, min(120, len(view.units))).tolist())
@@ -1592,7 +1640,21 @@ class LocalEngine:
         if self._ranker is not None and len(rows):
             stage_name = "semantic" if use_semantic_stage else "instant"
             stage = self._ranker[stage_name]
-            scores = predict_many(stage, X)
+            scores = predict_many(stage, X).astype(np.float64, copy=True)
+            if boost_history:
+                hist_commits = self._git().similar_commits(query, limit=6)
+                file_bonus: dict[str, float] = {}
+                for c in hist_commits:
+                    if not c.get("is_fix") or float(c.get("score", 0.0)) < 0.2:
+                        continue
+                    bonus = 0.45 * float(c["score"])
+                    for fpath in c.get("files") or ():
+                        file_bonus[fpath] = max(file_bonus.get(fpath, 0.0), bonus)
+                if file_bonus:
+                    for pos, doc_row in enumerate(rows):
+                        b = file_bonus.get(view.units[int(doc_row)].path, 0.0)
+                        if b > 0:
+                            scores[pos] += b
             order = np.argsort(-scores, kind="stable")
             ce = self._get_reranker()
             if ce is not None and len(order) >= 2:
@@ -1610,6 +1672,41 @@ class LocalEngine:
                 weight = 1.0 if py_share > 0.5 else 2.0
                 order = _blend_ce(order, ce_scores, head_n, weight)
                 stage_name = "rerank"
+            if cluster and len(order) >= 5:
+                # Deterministic multi-file cluster expansion: promote tightly coupled call/import/co-change
+                # siblings of top-1 from the candidate pool into the top-10 shortlist.
+                anchor_row = int(rows[order[0]])
+                anchor_path = view.units[anchor_row].path
+                row_to_pos = {int(r): p for p, r in enumerate(rows)}
+                top_set = {int(order[i]) for i in range(min(top_k_results, len(order)))}
+                coupled_pos: list[int] = []
+                # 1-hop callers & callees of anchor
+                neighbor_rows = list(view.graph.getrow(anchor_row).indices) + list(
+                    view.graph_csc.getcol(anchor_row).indices
+                )
+                for nr in neighbor_rows:
+                    p = row_to_pos.get(int(nr))
+                    if p is not None and p not in top_set and p not in coupled_pos:
+                        coupled_pos.append(p)
+                # Direct import / header-impl siblings + co-changed files
+                sibling_files = set(view.imports_by_file.get(anchor_path, ())) | set(
+                    view.imported_by_file.get(anchor_path, ())
+                )
+                for partner in self._git().co_changes(anchor_path, limit=4, include_tests=False):
+                    sibling_files.add(partner.path)
+                for p in order[top_k_results : min(len(order), 40)]:
+                    if (
+                        view.units[int(rows[int(p)])].path in sibling_files
+                        and int(p) not in coupled_pos
+                    ):
+                        coupled_pos.append(int(p))
+                if coupled_pos:
+                    promote = coupled_pos[:2]
+                    remaining = [int(p) for p in order if int(p) not in set(promote)]
+                    insert_at = min(3, len(remaining))
+                    order = np.array(
+                        remaining[:insert_at] + promote + remaining[insert_at:], dtype=order.dtype
+                    )
             explanations = _explain_candidates(
                 stage, X, scores, order[: min(top_k_results, len(order))].tolist()
             )

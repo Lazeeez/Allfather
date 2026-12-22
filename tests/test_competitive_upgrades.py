@@ -645,3 +645,86 @@ def test_transparent_daemon_client_and_vimgrep_format(tmp_path: Path, monkeypatc
         server.server_close()
         hub.close()
     assert not reg_path.exists()
+
+
+def test_multiview_maxsim_history_boost_cluster_and_benchmark_repo(tmp_path: Path, capsys) -> None:
+    from allfather.cli import main as cli_main
+    from allfather.parsing.tier2_ast import installed_tier2_grammars
+    from allfather.search.epzero_index import EpzeroMultiVectorIndex
+
+    # 1. Multi-vector MaxSim scoring
+    q = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+    mv = EpzeroMultiVectorIndex.build(
+        [
+            np.array([[0.1, 0.9, 0.0, 0.0], [0.95, 0.05, 0.0, 0.0]], dtype=np.float32),
+            np.array([[0.2, 0.8, 0.0, 0.0]], dtype=np.float32),
+        ]
+    )
+    scores = mv.maxsim_scores(q)
+    assert scores[0] > 0.9 and scores[0] > scores[1]
+
+    # 2. Optional Tier-2 AST helper returns a list cleanly + GPU sbatch has LF endings
+    assert isinstance(installed_tier2_grammars(), list)
+    gpu_sbatch = (ROOT / "cluster" / "research" / "tier2_gpu_rerank.sbatch").read_bytes()
+    assert b"\r\n" not in gpu_sbatch and gpu_sbatch.startswith(b"#!/")
+
+    # 3. End-to-end `allfather benchmark-repo --json` + boost_history + cluster on a real git repo
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git("init")
+    git("config", "user.email", "dev@example.com")
+    git("config", "user.name", "Dev")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "cache.py").write_text(
+        "def evict_expired_keys(store, now):\n"
+        "    # Long helper body to exercise multi-view signature recovery\n"
+        + "    _ = 0\n" * 14
+        + "    return [k for k, ts in store.items() if ts < now]\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "service.py").write_text(
+        "from src.cache import evict_expired_keys\n\n"
+        "def sweep_cache(store, now):\n"
+        "    return evict_expired_keys(store, now)\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-m", "init: initial cache implementation")
+
+    # Apply a bug-fix commit changing evict_expired_keys
+    (tmp_path / "src" / "cache.py").write_text(
+        "def evict_expired_keys(store, now):\n"
+        "    # Long helper body to exercise multi-view signature recovery\n"
+        + "    _ = 0\n" * 14
+        + "    return [k for k, ts in store.items() if ts <= now]\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("commit", "-m", "fix: evict_expired_keys boundary off-by-one when timestamp equals now")
+
+    eng = LocalEngine(tmp_path, assets_dir=ASSETS, persist_cache=False, multi_view=True)
+    loc = eng.locate(
+        "evict_expired_keys off-by-one boundary when timestamp equals now",
+        boost_history=True,
+        cluster=True,
+    )
+    assert loc.hits[0].qualname == "evict_expired_keys"
+
+    cli_main(
+        [
+            "benchmark-repo",
+            "--path",
+            str(tmp_path),
+            "--assets",
+            str(ASSETS),
+            "--limit",
+            "5",
+            "--cluster",
+            "--json",
+        ]
+    )
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["commits_evaluated"] == 1
+    assert rep["function"]["hit@1"] == 1.0
+    assert rep["file"]["hit@1"] == 1.0

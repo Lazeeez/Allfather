@@ -62,6 +62,13 @@ onnx = [
 epzero = [
     "epzero>=1.4",
 ]
+# Optional true Tree-sitter AST grammars upgrading Tier-2 C/C++, C#, Ruby, and PHP to full AST accuracy.
+languages = [
+    "tree-sitter-cpp>=0.23",
+    "tree-sitter-c-sharp>=0.23",
+    "tree-sitter-ruby>=0.23",
+    "tree-sitter-php>=0.23",
+]
 
 [project.scripts]
 allfather = "allfather.cli:main"
