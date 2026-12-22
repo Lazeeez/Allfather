@@ -37,11 +37,10 @@ VLLM_LOG="$WORK/vllm.log"
 SERVER=$!
 cleanup() {
   kill "$SERVER" 2>/dev/null || true
-  cp -f "$WORK/out/"*.json "$WORK/out/"*.jsonl "$OUT_DIR/" 2>/dev/null || true
   [ -f "$VLLM_LOG" ] && tail -n 300 "$VLLM_LOG" > "$OUT_DIR/vllm_tail.log" 2>/dev/null || true
   rm -rf "$WORK" "${HF_HOME:-}"
 }
-trap cleanup EXIT
+trap cleanup EXIT TERM INT
 
 for _ in $(seq 1 180); do
   curl -sf "http://127.0.0.1:$PORT/health" > /dev/null && break
@@ -54,7 +53,7 @@ export OPEN_MODEL_URL="http://127.0.0.1:$PORT"
 cd "$REPO"
 "$REPO/.venv/bin/python" scripts/pace_anchoring_eval.py \
   --gold "${GOLD:-$REPO/data/fresh-full/gold.jsonl}" \
-  --out "$WORK/out" \
+  --out "$OUT_DIR" \
   --work-dir "$WORK" \
   --model "$MODEL" \
   --limit "${LIMIT:-60}"
