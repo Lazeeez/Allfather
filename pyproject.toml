@@ -1,7 +1,7 @@
 [project]
 name = "allfather"
 version = "0.2.0"
-description = "Universal code search and bug localization engine: BM25 + static embeddings + LambdaMART + call/import/git-co-change graphs + 9-tool MCP server"
+description = "Universal code search and bug localization engine: BM25 + static embeddings + LambdaMART + call/import/git-co-change graphs + 10-tool MCP server"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -58,6 +58,9 @@ watch = [
 # Lightweight ONNX Runtime dense embeddings without PyTorch/CUDA.
 onnx = [
     "onnxruntime>=1.19",
+]
+epzero = [
+    "epzero>=1.4",
 ]
 
 [project.scripts]

@@ -420,13 +420,82 @@ def cmd_search(args: argparse.Namespace) -> None:
         print(f"{i:>3}. {item}")
 
 
+def _output_format(args: argparse.Namespace) -> str:
+    if getattr(args, "json", False):
+        return "json"
+    return getattr(args, "format", "text") or "text"
+
+
+def _print_locate_vimgrep(hits: list[dict]) -> None:
+    for h in hits:
+        path = h["path"]
+        line = int(h.get("start_line") or 1)
+        qual = h.get("qualname") or ""
+        score = h.get("score")
+        reasons = ", ".join(h.get("reasons") or ())
+        suffix = f" [{reasons}]" if reasons else ""
+        sc = f" (score={score})" if score is not None else ""
+        print(f"{path}:{line}:1:{qual}{sc}{suffix}")
+
+
+def _print_locate_text(data: dict, *, files_only: bool = False) -> None:
+    d = data["diagnostics"]
+    conf_val = d.get("confidence")
+    conf = (
+        f"{d['confidence_band']} ({round(conf_val * 100)}%)"
+        if conf_val is not None
+        else "too_short"
+    )
+    print(
+        f"{data['root']}  [{data['stage']}]  {data['files_indexed']} files / {data['units_indexed']} units  "
+        f"index {data['index_ms']:.0f} ms  query {data['query_ms']:.1f} ms"
+    )
+    print(f"confidence: {conf}  |  {d['guidance']}\n")
+    if files_only:
+        for i, fh in enumerate(data.get("files") or (), start=1):
+            fns = ", ".join((fh.get("functions") or ())[:3])
+            print(f"{i:>2}. {fh['path']}" + (f"  ({fns})" if fns else ""))
+        return
+    for i, hit in enumerate(data.get("hits") or (), start=1):
+        why_items = hit.get("why") or ()
+        why = ", ".join(f"{w['label']} {w['contribution']:+.2f}" for w in why_items[:2])
+        meta = f"  [{', '.join(hit['reasons'])}]" if hit.get("reasons") else ""
+        print(
+            f"{i:>2}. {hit['path']}:{hit['start_line']}-{hit['end_line']}  {hit['qualname']}{meta}"
+        )
+        if why:
+            print(f"      why: {why}")
+        if hit.get("callers") or hit.get("callees"):
+            parts = []
+            if hit.get("callers"):
+                parts.append(f"callers: {', '.join(hit['callers'][:3])}")
+            if hit.get("callees"):
+                parts.append(f"callees: {', '.join(hit['callees'][:3])}")
+            print(f"      {' | '.join(parts)}")
+    if data.get("similar_commits"):
+        print("\nSimilar past commits:")
+        for c in data["similar_commits"][:4]:
+            tag = "fix, " if c.get("is_fix") else ""
+            print(f"  - {c['sha']} ({tag}{c['age_days']}d ago): {c['subject']}")
+    if data.get("co_changes"):
+        print("\nFrequently co-changed files:")
+        for c in data["co_changes"][:4]:
+            print(f"  - {c['path']}  ({c['shared_commits']}x with {c['with']})")
+    if data.get("related_tests"):
+        print("\nRelated tests:")
+        for t in data["related_tests"][:4]:
+            print(f"  - {t['path']}  ({'; '.join(t['reasons'])})")
+
+
 def cmd_locate(args: argparse.Namespace) -> None:
+    from allfather.daemon import try_daemon_call
     from allfather.local import (
         LocalEngine,
         default_assets_dir,
         default_reranker_adapter,
         format_context_pack,
     )
+    from allfather.search.epzero_index import default_ann_mode
     from allfather.search.onnx_dense import default_onnx_model_dir
 
     query = " ".join(args.query)
@@ -434,6 +503,39 @@ def cmd_locate(args: argparse.Namespace) -> None:
         query = Path(args.file).read_text(encoding="utf-8")
     if not query.strip():
         sys.exit("give a query string or --file")
+
+    fmt = _output_format(args)
+    can_use_daemon = (
+        not getattr(args, "no_daemon", False)
+        and not args.context_pack
+        and not args.assets
+        and not args.no_semantic
+        and not args.rerank
+        and not args.rerank_adapter
+        and not args.onnx_model
+    )
+    if can_use_daemon:
+        remote = try_daemon_call(
+            args.path,
+            "/locate",
+            {
+                "query": query,
+                "top_k": args.k,
+                "include_tests": args.include_tests,
+                "scope": args.scope,
+                "include_text": args.with_source,
+                "listwise": args.listwise,
+            },
+        )
+        if remote is not None and "hits" in remote:
+            if fmt == "json":
+                print(json.dumps(remote, indent=2))
+            elif fmt == "vimgrep":
+                _print_locate_vimgrep(remote["hits"])
+            else:
+                _print_locate_text(remote, files_only=args.files)
+            return
+
     adapter = (
         args.rerank_adapter
         if args.rerank_adapter
@@ -446,6 +548,7 @@ def cmd_locate(args: argparse.Namespace) -> None:
         use_semantic=not args.no_semantic,
         rerank_adapter=adapter,
         onnx_model=onnx_dir,
+        ann=getattr(args, "ann", None) or default_ann_mode(),
     )
     res = engine.locate(
         query,
@@ -455,54 +558,16 @@ def cmd_locate(args: argparse.Namespace) -> None:
         include_text=args.context_pack or args.with_source,
         listwise=args.listwise,
     )
-    if args.json:
+    if fmt == "json":
         print(json.dumps(res.to_dict(include_text=args.with_source), indent=2))
         return
     if args.context_pack:
         print(format_context_pack(res, query, max_functions=args.k))
         return
-    d = res.diagnostics
-    conf = (
-        f"{d.confidence_band} ({round(d.confidence * 100)}%)"
-        if d.confidence is not None
-        else "too_short"
-    )
-    print(
-        f"{res.root}  [{res.stage}]  {res.files_indexed} files / {res.units_indexed} units  "
-        f"index {res.index_ms:.0f} ms  query {res.query_ms:.1f} ms"
-    )
-    print(f"confidence: {conf}  |  {d.guidance}\n")
-    if args.files:
-        for i, fh in enumerate(res.files, start=1):
-            fns = ", ".join(fh.functions[:3])
-            print(f"{i:>2}. {fh.path}" + (f"  ({fns})" if fns else ""))
+    if fmt == "vimgrep":
+        _print_locate_vimgrep([h.to_dict(include_text=False) for h in res.hits])
         return
-    for i, hit in enumerate(res.hits, start=1):
-        why = ", ".join(f"{lbl} {val:+.2f}" for lbl, val in hit.why[:2])
-        meta = f"  [{', '.join(hit.reasons)}]" if hit.reasons else ""
-        print(f"{i:>2}. {hit.path}:{hit.start_line}-{hit.end_line}  {hit.qualname}{meta}")
-        if why:
-            print(f"      why: {why}")
-        if hit.callers or hit.callees:
-            parts = []
-            if hit.callers:
-                parts.append(f"callers: {', '.join(hit.callers[:3])}")
-            if hit.callees:
-                parts.append(f"callees: {', '.join(hit.callees[:3])}")
-            print(f"      {' | '.join(parts)}")
-    if res.similar_commits:
-        print("\nSimilar past commits:")
-        for c in res.similar_commits[:4]:
-            tag = "fix, " if c["is_fix"] else ""
-            print(f"  - {c['sha']} ({tag}{c['age_days']}d ago): {c['subject']}")
-    if res.co_changes:
-        print("\nFrequently co-changed files:")
-        for c in res.co_changes[:4]:
-            print(f"  - {c['path']}  ({c['shared_commits']}x with {c['with']})")
-    if res.related_tests:
-        print("\nRelated tests:")
-        for t in res.related_tests[:4]:
-            print(f"  - {t['path']}  ({'; '.join(t['reasons'])})")
+    _print_locate_text(res.to_dict(include_text=False), files_only=args.files)
 
 
 def cmd_init(args: argparse.Namespace) -> None:
@@ -530,8 +595,15 @@ def cmd_init(args: argparse.Namespace) -> None:
 
 
 def cmd_serve(args: argparse.Namespace) -> None:
-    from allfather.daemon import WorkspaceHub, make_http_server, parse_repo_specs
+    from allfather.daemon import (
+        WorkspaceHub,
+        make_http_server,
+        parse_repo_specs,
+        register_daemon,
+        unregister_daemon,
+    )
     from allfather.local import default_reranker_adapter
+    from allfather.search.epzero_index import default_ann_mode
 
     specs = args.repo or [str(args.path)]
     repos = parse_repo_specs(specs)
@@ -546,11 +618,13 @@ def cmd_serve(args: argparse.Namespace) -> None:
         use_semantic=not args.no_semantic,
         rerank_adapter=adapter,
         watch=args.watch,
+        ann=getattr(args, "ann", None) or default_ann_mode(),
     )
     server = make_http_server(hub, host=args.host, port=args.port)
+    url = f"http://{args.host}:{server.server_address[1]}"
+    register_daemon(url, repos)
     print(
-        f"Allfather daemon listening on http://{args.host}:{args.port} "
-        f"(repos: {', '.join(sorted(repos))})",
+        f"Allfather daemon listening on {url} (repos: {', '.join(sorted(repos))})",
         flush=True,
     )
     try:
@@ -558,34 +632,66 @@ def cmd_serve(args: argparse.Namespace) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        unregister_daemon(url)
         server.server_close()
         hub.close()
 
 
 def cmd_query(args: argparse.Namespace) -> None:
+    from allfather.daemon import try_daemon_call
     from allfather.local import LocalEngine, default_assets_dir
 
     query = " ".join(args.query)
     if not query.strip():
         sys.exit("give a structured code-search query")
-    engine = LocalEngine(
-        root=args.path,
-        assets_dir=args.assets or default_assets_dir(),
-        use_semantic=not args.no_semantic,
-    )
-    res = engine.search_code(
-        query,
-        top_k_results=args.k,
-        scope=args.scope,
-        regex=args.regex,
-        case_sensitive=args.case_sensitive,
-        include_modules=not args.no_modules,
-    )
-    if args.json:
+    fmt = _output_format(args)
+    res: dict | None = None
+    if (
+        not getattr(args, "no_daemon", False)
+        and not args.assets
+        and not args.no_semantic
+        and not args.no_modules
+    ):
+        res = try_daemon_call(
+            args.path,
+            "/query",
+            {
+                "query": query,
+                "top_k": args.k,
+                "scope": args.scope,
+                "regex": args.regex,
+                "case_sensitive": args.case_sensitive,
+            },
+        )
+    if res is None:
+        engine = LocalEngine(
+            root=args.path,
+            assets_dir=args.assets or default_assets_dir(),
+            use_semantic=not args.no_semantic,
+        )
+        res = engine.search_code(
+            query,
+            top_k_results=args.k,
+            scope=args.scope,
+            regex=args.regex,
+            case_sensitive=args.case_sensitive,
+            include_modules=not args.no_modules,
+        )
+    if fmt == "json":
         print(json.dumps(res, indent=2))
         return
     if "error" in res:
         sys.exit(res["error"])
+    if fmt == "vimgrep":
+        for h in res["hits"]:
+            matches = h.get("matches") or []
+            if matches:
+                for m in matches:
+                    print(f"{h['path']}:{m['line']}:1:{m['text']}")
+            else:
+                first_line = (h.get("preview") or h["qualname"]).splitlines()[0].strip()
+                print(f"{h['path']}:{h['start_line']}:1:{first_line}")
+        return
     print(
         f"{res['total_matched']} matches  (index {res['index_ms']:.0f} ms, query {res['query_ms']:.1f} ms)\n"
     )
@@ -598,21 +704,40 @@ def cmd_query(args: argparse.Namespace) -> None:
 
 
 def cmd_refs(args: argparse.Namespace) -> None:
+    from allfather.daemon import try_daemon_call
     from allfather.local import LocalEngine, default_assets_dir
 
-    engine = LocalEngine(
-        root=args.path,
-        assets_dir=args.assets or default_assets_dir(),
-        use_semantic=False,
-    )
-    res = engine.find_references(
-        args.symbol,
-        scope=args.scope,
-        include_tests=not args.no_tests,
-        limit=args.limit,
-    )
-    if args.json:
+    fmt = _output_format(args)
+    res: dict | None = None
+    if not getattr(args, "no_daemon", False) and not args.assets and not args.scope:
+        res = try_daemon_call(
+            args.path,
+            "/refs",
+            {
+                "symbol": args.symbol,
+                "include_tests": not args.no_tests,
+                "limit": args.limit,
+            },
+        )
+    if res is None:
+        engine = LocalEngine(
+            root=args.path,
+            assets_dir=args.assets or default_assets_dir(),
+            use_semantic=False,
+        )
+        res = engine.find_references(
+            args.symbol,
+            scope=args.scope,
+            include_tests=not args.no_tests,
+            limit=args.limit,
+        )
+    if fmt == "json":
         print(json.dumps(res, indent=2))
+        return
+    if fmt == "vimgrep":
+        for r in res["references"]:
+            text = r.get("snippet") or f"[{r['kind']}] {r['enclosing']}"
+            print(f"{r['path']}:{r['line']}:1:{text}")
         return
     print(f"{res['total']} AST references to `{res['target_name']}` ({res['query_ms']:.1f} ms)\n")
     for r in res["references"]:
@@ -737,11 +862,13 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     import platform
     import shutil
 
+    from allfather.daemon import discover_daemon
     from allfather.local import (
         _default_local_cache_path,
         default_assets_dir,
         default_reranker_adapter,
     )
+    from allfather.search.epzero_index import epzero_available
     from allfather.search.onnx_dense import default_onnx_model_dir
 
     root = args.path.resolve()
@@ -815,6 +942,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
         },
         "extras": {
             "watchfiles": _has_mod("watchfiles"),
+            "epzero": epzero_available(),
             "onnxruntime": _has_mod("onnxruntime"),
             "onnx_model": str(onnx_dir) if onnx_dir else None,
             "torch": _has_mod("torch"),
@@ -822,6 +950,11 @@ def cmd_doctor(args: argparse.Namespace) -> None:
             "reranker_adapter": str(adapter) if adapter else None,
             "listwise_provider": os.environ.get("ALLFATHER_LLM_PROVIDER") or None,
         },
+        "daemon": (
+            {"url": d_info[0], "mounted_repo": d_info[1]}
+            if (d_info := discover_daemon(root)) is not None
+            else None
+        ),
         "mcp_clients": configured_mcp,
         "hints": hints,
         "ok": all(v["present"] for v in asset_files.values()),
@@ -843,11 +976,16 @@ def cmd_doctor(args: argparse.Namespace) -> None:
     print(
         "Extras: "
         f"watchfiles={'yes' if report['extras']['watchfiles'] else 'no (polling fallback)'}, "
+        f"epzero={'yes' if report['extras']['epzero'] else 'no'}, "
         f"onnxruntime={'yes' if report['extras']['onnxruntime'] else 'no'}, "
         f"torch/peft={'yes' if (report['extras']['torch'] and report['extras']['peft']) else 'no'}, "
         f"rerank_adapter={'yes' if report['extras']['reranker_adapter'] else 'no'}, "
         f"listwise={report['extras']['listwise_provider'] or 'off'}"
     )
+    if report["daemon"]:
+        print(
+            f"Daemon: {report['daemon']['url']} (repo={report['daemon']['mounted_repo'] or 'auto'})"
+        )
     print(
         "MCP:    " + (", ".join(configured_mcp) if configured_mcp else "none detected in this repo")
     )
@@ -1032,9 +1170,21 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="opt-in Stage-4 BYOK/Ollama listwise reranking over top 10 candidates",
     )
+    loc.add_argument(
+        "--ann",
+        choices=["auto", "exact", "epzero"],
+        help="vector ANN backend (auto uses Epzero HNSW on large repos when installed)",
+    )
+    loc.add_argument("--no-daemon", action="store_true", help="bypass any running localhost daemon")
     loc.add_argument("--files", action="store_true", help="show ranked files instead of functions")
     loc.add_argument("--with-source", action="store_true", help="include function source in JSON")
     loc.add_argument("--context-pack", action="store_true", help="emit Markdown agent context pack")
+    loc.add_argument(
+        "--format",
+        choices=["text", "json", "vimgrep"],
+        default="text",
+        help="output format (vimgrep emits path:line:col:text for Neovim/Helix/VS Code)",
+    )
     loc.add_argument("--json", action="store_true", help="emit structured JSON output")
     loc.add_argument("-k", type=int, default=10, help="number of results")
     loc.add_argument(
@@ -1128,6 +1278,7 @@ def main(argv: list[str] | None = None) -> None:
     srv.add_argument("--no-semantic", action="store_true")
     srv.add_argument("--rerank", action="store_true")
     srv.add_argument("--rerank-adapter", type=Path)
+    srv.add_argument("--ann", choices=["auto", "exact", "epzero"])
     srv.add_argument("--assets", type=Path)
     srv.set_defaults(func=cmd_serve)
 
@@ -1141,7 +1292,9 @@ def main(argv: list[str] | None = None) -> None:
     qry.add_argument("--case-sensitive", action="store_true")
     qry.add_argument("--no-modules", action="store_true")
     qry.add_argument("--no-semantic", action="store_true")
+    qry.add_argument("--no-daemon", action="store_true")
     qry.add_argument("-k", type=int, default=20)
+    qry.add_argument("--format", choices=["text", "json", "vimgrep"], default="text")
     qry.add_argument("--json", action="store_true")
     qry.add_argument("--assets", type=Path)
     qry.set_defaults(func=cmd_query)
@@ -1151,7 +1304,9 @@ def main(argv: list[str] | None = None) -> None:
     refs.add_argument("--path", "--repo", dest="path", type=Path, default=Path("."))
     refs.add_argument("--scope")
     refs.add_argument("--no-tests", action="store_true")
+    refs.add_argument("--no-daemon", action="store_true")
     refs.add_argument("--limit", type=int, default=50)
+    refs.add_argument("--format", choices=["text", "json", "vimgrep"], default="text")
     refs.add_argument("--json", action="store_true")
     refs.add_argument("--assets", type=Path)
     refs.set_defaults(func=cmd_refs)

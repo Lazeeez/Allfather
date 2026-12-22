@@ -198,8 +198,9 @@ const END_BLOCK_LANGS = new Set(["ruby", "elixir", "lua", "julia", "crystal"]);
 const TOPLEVEL_LANGS = new Set(["haskell", "ocaml", "fsharp", "nim", "mojo", "sql", "fortran", "erlang", "clojure", "makefile", "dockerfile", "cmake", "nix", "ada", "cobol", "assembly"]);
 
 const KEYWORDS = new Set([
-  "if", "else", "for", "while", "switch", "case", "catch", "try", "return", "throw",
-  "sizeof", "typeof", "new", "delete", "using", "namespace", "typedef", "struct", "class",
+  "if", "else", "for", "foreach", "while", "switch", "case", "catch", "try", "return", "throw",
+  "sizeof", "typeof", "alignof", "decltype", "static_assert", "lock", "fixed", "checked", "unchecked",
+  "new", "delete", "using", "namespace", "typedef", "struct", "class",
   "enum", "union", "interface", "trait", "impl", "match", "when", "guard", "defer",
   "repeat", "do", "def", "defp", "defmodule", "fn", "fun", "func", "function", "sub",
   "proc", "end", "begin", "then", "elsif", "elif", "unless", "until", "rescue", "ensure",
@@ -424,26 +425,168 @@ function fallbackBlocks(lines: readonly string[], target = 60): Span[] {
   return out;
 }
 
+const C_LIKE_LANGS = new Set(["c", "cpp", "csharp", "dart", "groovy", "objc", "d", "vlang", "odin", "java"]);
+const LEADING_ATTR_RE = /^\s*(?:\[\[[^\]]*\]\]|\[[^\]]*\])\s*/;
+const LEADING_TEMPLATE_RE = /^\s*template\s*<[^;{}]*>\s*/;
+const LEADING_MACRO_RE = /^\s*[A-Z][A-Z0-9_]{2,}(?:\([^)]*\))?\s+/;
+const C_OPERATOR_RE = /(?:([A-Za-z_]\w*(?:<[^;{}()]*>)?(?:::[A-Za-z_]\w*(?:<[^;{}()]*>)?)*)::)?(operator\s*(?:\(\)|\[\]|<<=|>>=|<=|>=|==|!=|<=>|&&|\|\||->\*|->|\+\+|--|<<|>>|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|[+\-*/%^&|~!=<>,]))\s*\(/;
+const C_QUAL_NAME_RE = /(?:^|[\s*&>])((?:[A-Za-z_]\w*(?:<[^;{}()]*>)?::)*~?[A-Za-z_]\w*)(?:<[^;{}()]*>)?\s*\(/g;
+const C_CTOR_RE = /^\s*(?:(?:explicit|constexpr|consteval|inline|public|private|protected|internal|static|virtual)\s+)*((?:[A-Za-z_]\w*(?:<[^;{}()]*>)?::)?~?[A-Za-z_]\w*)\s*\(/;
+
+function cleanCppQualname(raw: string): string {
+  let s = raw.trim();
+  for (let i = 0; i < 3; i++) {
+    const nxt = s.replace(/<[^<>]*>/g, "");
+    if (nxt === s) break;
+    s = nxt;
+  }
+  return s.replace(/\s+/g, "").replace(/::/g, ".");
+}
+
+function stripCPrefixes(sig: string): string {
+  let s = sig.trim();
+  for (let i = 0; i < 6; i++) {
+    const prev = s;
+    s = s.replace(LEADING_ATTR_RE, "").replace(LEADING_TEMPLATE_RE, "").replace(LEADING_MACRO_RE, "");
+    if (s === prev) break;
+  }
+  return s;
+}
+
+function detectCLikeDecl(sig: string, lang: string, parentClasses: string[]): [string, UnitKind, boolean] | null {
+  const s = stripCPrefixes(sig);
+  if (!s || !s.includes("(")) return null;
+  if (/^(?:#|return |else |case |throw |delete |using )/.test(s)) return null;
+  const openP = s.indexOf("(");
+  let depth = 0;
+  let closeP = -1;
+  for (let i = openP; i < s.length; i++) {
+    if (s[i] === "(") depth++;
+    else if (s[i] === ")") {
+      depth--;
+      if (depth === 0) {
+        closeP = i;
+        break;
+      }
+    }
+  }
+  if (closeP < 0) return null;
+  const head = s.slice(0, openP + 1);
+  const tail = s.slice(closeP + 1).trim();
+  const isExprBodied = lang === "csharp" && tail.startsWith("=>");
+  if (!isExprBodied) {
+    if (tail.startsWith(";")) return null;
+    if (tail.includes(";") && !tail.includes("{")) return null;
+    if (!tail.includes("{") && (!tail || !/^[{:\-cnofvrwtAFNJM]/.test(tail))) return null;
+  }
+  if ((lang === "cpp" || lang === "c") && head.includes("operator")) {
+    const mop = C_OPERATOR_RE.exec(head);
+    if (mop) {
+      const prefix = mop[1] ? `${cleanCppQualname(mop[1])}.` : "";
+      return [`${prefix}${mop[2].replace(/\s+/g, "")}`, "function", false];
+    }
+  }
+  const mf = C_FUNC_RE.exec(s);
+  if (mf) {
+    const cleaned = cleanCppQualname(mf[1]);
+    const short = cleaned.split(".").pop()!.replace(/^~/, "");
+    if (short && !KEYWORDS.has(short.toLowerCase())) return [cleaned, "function", isExprBodied];
+  }
+  const beforeParen = s.slice(0, openP).trimEnd();
+  if (beforeParen.includes("=") && !beforeParen.includes("operator")) return null;
+  const matches = [...head.matchAll(C_QUAL_NAME_RE)];
+  if (matches.length) {
+    const lastM = matches[matches.length - 1];
+    const rawName = lastM[1];
+    const cleaned = cleanCppQualname(rawName);
+    const short = cleaned.split(".").pop()!.replace(/^~/, "");
+    if (short && !KEYWORDS.has(short.toLowerCase())) {
+      const prefixBefore = head.slice(0, lastM.index ?? 0).trim();
+      const parentShort = parentClasses.length ? parentClasses[parentClasses.length - 1].split(".").pop()! : "";
+      const parts = rawName.split("::");
+      const isCtor = short === parentShort || rawName.startsWith("~")
+        || (parts.length >= 2 && parts[parts.length - 2].split("<")[0] === short);
+      if (prefixBefore || isCtor) return [cleaned, "function", isExprBodied];
+    }
+  }
+  const mc = C_CTOR_RE.exec(head);
+  if (mc) {
+    const cleaned = cleanCppQualname(mc[1]);
+    const short = cleaned.split(".").pop()!.replace(/^~/, "");
+    const parentShort = parentClasses.length ? parentClasses[parentClasses.length - 1].split(".").pop()! : "";
+    if (short && !KEYWORDS.has(short.toLowerCase()) && (short === parentShort || cleaned.startsWith("~") || cleaned.includes("."))) {
+      return [cleaned, "function", isExprBodied];
+    }
+  }
+  return null;
+}
+
+function joinCSignature(clean: readonly string[], idx: number, maxLines = 6): [string, number] {
+  const first = clean[idx].trim();
+  if (!first || first.startsWith("#")) return [clean[idx], idx];
+  let opens = (first.match(/\(/g) ?? []).length;
+  let closes = (first.match(/\)/g) ?? []).length;
+  const needsMore = opens > closes || (opens > 0 && opens === closes && !first.includes("{") && !first.includes(";") && !first.includes("=>"));
+  if (!needsMore) return [clean[idx], idx];
+  const parts = [first];
+  let last = idx;
+  for (let j = idx + 1; j < Math.min(clean.length, idx + maxLines); j++) {
+    const nxt = clean[j].trim();
+    if (!nxt) break;
+    parts.push(nxt);
+    last = j;
+    opens += (nxt.match(/\(/g) ?? []).length;
+    closes += (nxt.match(/\)/g) ?? []).length;
+    if (nxt.includes("{") || nxt.includes(";") || nxt.includes("=>")) break;
+  }
+  return [parts.join(" "), last];
+}
+
 function extractBraceSpans(lines: readonly string[], clean: readonly string[], lang: string): Span[] {
   const n = lines.length;
   const out: Span[] = [];
-  const stack: { qual: string; kind: UnitKind; startLine: number; depth: number; pending: boolean }[] = [];
+  const stack: { qual: string; kind: UnitKind; startLine: number; depth: number; pending: boolean; maxPending: number }[] = [];
   let depth = 0;
+  let skipUntil = -1;
   for (let i = 0; i < n; i++) {
     const lnNo = i + 1;
     const cLn = clean[i];
     const opens = (cLn.match(/\{/g) ?? []).length;
     const closes = (cLn.match(/\}/g) ?? []).length;
-    const decl = detectDecl(cLn, lines[i], lang);
-    if (decl) {
-      let [qual, kind] = decl;
-      const parentClasses = stack.filter((s) => s.kind === "class");
-      if (parentClasses.length && !qual.includes(".")) {
-        qual = `${parentClasses[parentClasses.length - 1].qual}.${qual}`;
-        if (kind === "function") kind = "method";
-      }
+    if (i > skipUntil) {
       const inFunc = stack.some((s) => s.kind === "function" || s.kind === "method");
-      if (!inFunc) stack.push({ qual, kind, startLine: lnNo, depth, pending: opens === 0 });
+      const parentClasses = stack.filter((s) => s.kind === "class").map((s) => s.qual);
+      let decl = detectDecl(cLn, lines[i], lang);
+      let exprEnd: number | null = null;
+      let maxPending = 2;
+      if (!decl && !inFunc && C_LIKE_LANGS.has(lang)) {
+        const [sigStr, sigEnd] = joinCSignature(clean, i);
+        const cDecl = detectCLikeDecl(sigStr, lang, parentClasses);
+        if (cDecl) {
+          decl = [cDecl[0], cDecl[1]];
+          maxPending = Math.max(3, sigEnd - i + 3);
+          if (cDecl[2]) {
+            let endJ = sigEnd;
+            while (endJ < Math.min(n - 1, sigEnd + 8) && !clean[endJ].includes(";")) endJ++;
+            exprEnd = endJ + 1;
+            skipUntil = endJ;
+          } else if (sigEnd > i) {
+            skipUntil = sigEnd - 1;
+          }
+        }
+      }
+      if (decl && !inFunc) {
+        let [qual, kind] = decl;
+        if (parentClasses.length && !qual.includes(".")) {
+          qual = `${parentClasses[parentClasses.length - 1]}.${qual}`;
+          if (kind === "function") kind = "method";
+        }
+        if (exprEnd != null) {
+          out.push({ qualname: qual, kind, startLine: lnNo, endLine: exprEnd });
+        } else {
+          stack.push({ qual, kind, startLine: lnNo, depth, pending: opens === 0, maxPending });
+        }
+      }
     }
     depth = Math.max(0, depth + opens - closes);
     if (opens > 0) for (const item of stack) if (item.pending) item.pending = false;
@@ -451,9 +594,15 @@ function extractBraceSpans(lines: readonly string[], clean: readonly string[], l
       const top = stack.pop()!;
       out.push({ qualname: top.qual, kind: top.kind, startLine: top.startLine, endLine: lnNo });
     }
-    if (stack.length && stack[stack.length - 1].pending && lnNo - stack[stack.length - 1].startLine >= 2 && !cLn.includes("{")) {
-      const top = stack.pop()!;
-      out.push({ qualname: top.qual, kind: top.kind, startLine: top.startLine, endLine: top.startLine });
+    if (stack.length && stack[stack.length - 1].pending) {
+      if (cLn.includes(";") && !cLn.includes("{") && C_LIKE_LANGS.has(lang)) {
+        stack.pop();
+      } else if (lnNo - stack[stack.length - 1].startLine >= stack[stack.length - 1].maxPending && !cLn.includes("{")) {
+        const top = stack.pop()!;
+        if (!C_LIKE_LANGS.has(lang)) {
+          out.push({ qualname: top.qual, kind: top.kind, startLine: top.startLine, endLine: top.startLine });
+        }
+      }
     }
   }
   while (stack.length) {

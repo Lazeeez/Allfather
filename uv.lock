@@ -61,6 +61,9 @@ dense = [
     { name = "torch", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
     { name = "torch", version = "2.14.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
 ]
+epzero = [
+    { name = "epzero" },
+]
 onnx = [
     { name = "onnxruntime" },
 ]
@@ -77,6 +80,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "einops", marker = "extra == 'dense'", specifier = ">=0.8" },
+    { name = "epzero", marker = "extra == 'epzero'", specifier = ">=1.4" },
     { name = "huggingface-hub", specifier = ">=1.3" },
     { name = "lightgbm", specifier = ">=4.5" },
     { name = "numpy", specifier = ">=2.4.6" },
@@ -99,7 +103,7 @@ requires-dist = [
     { name = "unidiff", specifier = ">=1.0.1" },
     { name = "watchfiles", marker = "extra == 'watch'", specifier = ">=1.0" },
 ]
-provides-extras = ["dense", "watch", "onnx"]
+provides-extras = ["dense", "watch", "onnx", "epzero"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -249,6 +253,33 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/2c/77/850bef8d72ffb9219f0b1aac23fbc1bf7d038ee6ea666f331fa273031aa2/einops-0.8.2.tar.gz", hash = "sha256:609da665570e5e265e27283aab09e7f279ade90c4f01bcfca111f3d3e13f2827", size = 56261, upload-time = "2026-01-26T04:13:17.638Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/2a/09/f8d8f8f31e4483c10a906437b4ce31bdf3d6d417b73fe33f1a8b59e34228/einops-0.8.2-py3-none-any.whl", hash = "sha256:54058201ac7087911181bfec4af6091bb59380360f069276601256a76af08193", size = 65638, upload-time = "2026-01-26T04:13:18.546Z" },
+]
+
+[[package]]
+name = "epzero"
+version = "1.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/5d/a7/0e7192bac960ee626fda9cf50285acdda3c49a20fbc32813a1724a57fd4f/epzero-1.4.0.tar.gz", hash = "sha256:36b07662e266079c4c1f9fb88547d53769d382d6d8adc68a5d78f42ca0672dd6", size = 465168, upload-time = "2026-12-15T01:36:55.557Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b1/11/bef01eb281c3153aae8872578ea133fc52e5f613d7eea3d542fffbafc687/epzero-1.4.0-cp311-cp311-macosx_13_0_arm64.whl", hash = "sha256:e3a866a6862ef54c86685ab52778d49b9012e3cb8deadb0b4ad2738c4281ccdb", size = 759509, upload-time = "2026-12-15T01:36:33.874Z" },
+    { url = "https://files.pythonhosted.org/packages/40/04/f3d182f844b7d7e34e3d9fd4e0da92e01395fbcd23fb3b9b2cfc5aeb4271/epzero-1.4.0-cp311-cp311-macosx_13_0_x86_64.whl", hash = "sha256:42b48ee606d10bd183db3dce739c70a5e6f0fe7e2eca99406bcb1228fe490dae", size = 859193, upload-time = "2026-12-15T01:36:35.327Z" },
+    { url = "https://files.pythonhosted.org/packages/18/8b/69d3385c6c334744a12bd035be7aa421c551d4abd765c935fee737e9dc47/epzero-1.4.0-cp311-cp311-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:01238fc5d8e82fc5f8fd44485a2ae9d2d53512499c36467804844254d3f967be", size = 1045871, upload-time = "2026-12-15T01:36:36.814Z" },
+    { url = "https://files.pythonhosted.org/packages/11/a8/9fa809e53c9f27126353de2f9368515eec261d3e85f3ebc1ba7d0090fa5a/epzero-1.4.0-cp311-cp311-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:008a6f5a82b66a3d4e4ab3aee4e0b353ea21b6ee4e230aae52f4a27798dfcb6a", size = 1173258, upload-time = "2026-12-15T01:36:38.376Z" },
+    { url = "https://files.pythonhosted.org/packages/77/d5/88835e9bc863e67a9fa26787a68ff02cd0e9f0b2266d97be6feddca4561c/epzero-1.4.0-cp311-cp311-win_amd64.whl", hash = "sha256:8537ef372e49c3312e379f9e6fd1b304483e86fc67853eca843b7033f773a372", size = 784131, upload-time = "2026-12-15T01:36:40.02Z" },
+    { url = "https://files.pythonhosted.org/packages/4d/15/1ce3c8256fa2676bf42f2c03bb861d55b9b66b26381846e707a890a6466f/epzero-1.4.0-cp312-cp312-macosx_13_0_arm64.whl", hash = "sha256:0ba33d31122c69ba3041657fcef98c9e02c18526a05e7062289031b499fa4a1f", size = 760581, upload-time = "2026-12-15T01:36:41.514Z" },
+    { url = "https://files.pythonhosted.org/packages/2e/c9/313bba8fa8f80935dc647d1a22d680e183868c556b664260a35ad9a4dafa/epzero-1.4.0-cp312-cp312-macosx_13_0_x86_64.whl", hash = "sha256:6d08795ad1feea6c08242e4890745f1f745beb92cd7282fd2fe781510abe9dbb", size = 866765, upload-time = "2026-12-15T01:36:42.887Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/20/a6432140fc4d0f092512fb4927e4bba2661919892e6cc68d2c4a51782828/epzero-1.4.0-cp312-cp312-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:04ef81e99fb5346a3fc0dd511e5ca2e27d31b2fb00e2deed45f77be35e99bd95", size = 1046910, upload-time = "2026-12-15T01:36:44.367Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/4c/5eca13a3e8e0987399080af2b7e0730110c97fd8197ad144d8a15fc82e48/epzero-1.4.0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:8581bc38de1a5904b435b023fd3aeff21b4b0a5b011e410302dca251edfdd916", size = 1177787, upload-time = "2026-12-15T01:36:45.646Z" },
+    { url = "https://files.pythonhosted.org/packages/dc/6a/28d4ad8691bb6b2398857e52893368e95f563e50f324a7f90deb031b5782/epzero-1.4.0-cp312-cp312-win_amd64.whl", hash = "sha256:21ba7bc8d535b33567042c3ce61ada90796e96517daa27b770233b406bdbf9b5", size = 785668, upload-time = "2026-12-15T01:36:47.032Z" },
+    { url = "https://files.pythonhosted.org/packages/d2/e8/e6b81a8e7a06fba07d3c4dfea299836d84b093a750cbc179fe92e60edc5c/epzero-1.4.0-cp313-cp313-macosx_13_0_arm64.whl", hash = "sha256:6b7426862f3881b21a33996f371e4e93867cde08dc690d7fbd96837c96637947", size = 760622, upload-time = "2026-12-15T01:36:48.433Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/11/2abc8a593e8cbee47caca0e5d39a9acb1822a995408008ad09108aa8cbf4/epzero-1.4.0-cp313-cp313-macosx_13_0_x86_64.whl", hash = "sha256:48a06375604611b9f670c99e8347fb0d39f317daf6d7ac090c7dfc4bdaad902c", size = 866776, upload-time = "2026-12-15T01:36:49.986Z" },
+    { url = "https://files.pythonhosted.org/packages/75/0d/33ed8ad9fa840baf40a8691aab2eeae1012c5801c4fa833d8bba4f698c51/epzero-1.4.0-cp313-cp313-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:45a45ebf4d2d0b3a28da39caf43fa0d6efaee00ed69005e9a819e29efa7163aa", size = 1046899, upload-time = "2026-12-15T01:36:51.554Z" },
+    { url = "https://files.pythonhosted.org/packages/01/f5/5eab09981f91aa6f2c13cac7463a2f913a6940c19a002a18c404b5e80bf8/epzero-1.4.0-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:0079a1e12bca7fb255e5e6fc117c3f26a57094df37d92df8a9af740eb15db72c", size = 1177971, upload-time = "2026-12-15T01:36:52.99Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/73/298a38f934c5b2b36b6484e6a8057d6207d12918d09fe753ddeb423c20df/epzero-1.4.0-cp313-cp313-win_amd64.whl", hash = "sha256:8ac7a3c5354c3f2f303620c048dc0cc05bd604ab343b10f117332061f873297f", size = 785703, upload-time = "2026-12-15T01:36:54.234Z" },
 ]
 
 [[package]]

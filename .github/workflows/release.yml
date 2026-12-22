@@ -1,0 +1,83 @@
+name: Release Allfather
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Sync dependencies and bundle offline wheel assets
+        run: |
+          uv sync --locked --python 3.12
+          uv run --no-sync python scripts/build_wheel_assets.py
+
+      - name: Build sdist and wheel
+        run: uv build
+
+      - name: Smoke-test built wheel in isolated environment
+        run: |
+          uv run --isolated --with dist/allfather-*.whl allfather doctor --json
+          uv run --isolated --with dist/allfather-*.whl allfather --help
+
+      - name: Generate SHA256 checksums for Homebrew & Release
+        run: |
+          cd dist
+          sha256sum allfather-*.tar.gz allfather-*.whl > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish-pypi:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment: pypi
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+
+  github-release:
+    needs: [build, publish-pypi]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Create GitHub Release with wheel, sdist, and SHA256SUMS
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/allfather-*.whl
+            dist/allfather-*.tar.gz
+            dist/SHA256SUMS.txt

@@ -44,8 +44,14 @@ from allfather.rank.confidence import MIN_CHARS, confidence_features, predict_co
 from allfather.rank.features import issue_fields
 from allfather.rank.mentions import Mentions, module_name
 from allfather.search.bm25 import BM25Index, BM25Params, TermVec, Vocab, tf_matrix, top_k
+from allfather.search.epzero_index import (
+    EpzeroVectorIndex,
+    default_ann_mode,
+    default_ann_threshold,
+)
 from allfather.search.static import LocalStaticModel
 from allfather.search.tokenize import code_counts
+from allfather.search.trigram import TrigramIndex
 
 _PATH_SPLIT = re.compile(r"[/._-]+")
 _SKIP_DIRS = frozenset(
@@ -204,6 +210,9 @@ class _SnapshotView:
     imported_by_file: dict[str, tuple[str, ...]] = field(default_factory=dict)
     raw_imports_by_file: dict[str, tuple[str, ...]] = field(default_factory=dict)
     refs_by_file: dict[str, tuple[tuple[str, int, str], ...]] = field(default_factory=dict)
+    ann_index: EpzeroVectorIndex | None = None
+    trigram_units: TrigramIndex | None = None
+    trigram_all: TrigramIndex | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -603,6 +612,18 @@ def _build_import_graph(
                 by_module[".".join(parts[-2:])].append(f)
     imports_by: dict[str, tuple[str, ...]] = {}
     imported_by_sets: dict[str, set[str]] = defaultdict(set)
+    # Link C/C++ header <-> implementation siblings by normalized stem (e.g. include/fmt/format.h <-> src/format.cc)
+    _c_hdr_exts = (".h", ".hpp", ".hh", ".hxx")
+    _c_src_exts = (".c", ".cc", ".cpp", ".cxx", ".mm")
+    c_headers_by_stem: dict[str, list[str]] = defaultdict(list)
+    for f in files:
+        low = f.lower()
+        for ext in _c_hdr_exts:
+            if low.endswith(ext):
+                stem = low.rsplit("/", 1)[-1][: -len(ext)].removesuffix("-inl")
+                if stem:
+                    c_headers_by_stem[stem].append(f)
+                break
     for f in files:
         resolved: list[str] = []
         seen: set[str] = set()
@@ -612,6 +633,16 @@ def _build_import_graph(
                     seen.add(target)
                     resolved.append(target)
                     imported_by_sets[target].add(f)
+        low = f.lower()
+        for ext in _c_src_exts:
+            if low.endswith(ext):
+                stem = low.rsplit("/", 1)[-1][: -len(ext)]
+                for hdr in c_headers_by_stem.get(stem, ()):
+                    if hdr != f and hdr not in seen:
+                        seen.add(hdr)
+                        resolved.append(hdr)
+                        imported_by_sets[hdr].add(f)
+                break
         imports_by[f] = tuple(resolved)
     imported_by = {f: tuple(sorted(imported_by_sets.get(f, ()))) for f in files}
     return imports_by, imported_by
@@ -966,6 +997,10 @@ class LocalEngine:
     rerank_adapter: Path | None = None
     rerank_depth: int = 50
     onnx_model: Path | None = None
+    ann: str = field(default_factory=default_ann_mode)
+    ann_threshold: int = field(default_factory=default_ann_threshold)
+    ann_recall: float = 0.98
+    _ann_backend: Any = field(default=None, init=False, repr=False)
     _ranker: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _confidence: dict[str, Any] | None = field(default=None, init=False, repr=False)
     _static: LocalStaticModel | None = field(default=None, init=False, repr=False)
@@ -1357,6 +1392,33 @@ class LocalEngine:
                 embedded_new = len(missing_keys)
             embeddings = np.vstack([self._unit_vectors[u.key] for u in units]).astype(np.float32)
 
+        ann_index: EpzeroVectorIndex | None = None
+        if embeddings is not None and n_docs >= 2:
+            want_ann = self.ann == "epzero" or (self.ann == "auto" and n_docs >= self.ann_threshold)
+            if want_ann:
+                epz_path: Path | None = None
+                if self.persist_cache:
+                    sig_hash = hashlib.blake2b(
+                        repr(sig).encode("utf-8", "replace"), digest_size=8
+                    ).hexdigest()
+                    epz_path = _default_local_cache_path(self.root).with_suffix(f".{sig_hash}.epz")
+                    ann_index = EpzeroVectorIndex.load(
+                        epz_path,
+                        size=n_docs,
+                        dim=int(embeddings.shape[1]),
+                        recall=self.ann_recall,
+                        backend=self._ann_backend,
+                    )
+                if ann_index is None:
+                    ann_index = EpzeroVectorIndex.build(
+                        embeddings,
+                        metric="cosine",
+                        recall=self.ann_recall,
+                        backend=self._ann_backend,
+                    )
+                    if ann_index is not None and epz_path is not None:
+                        ann_index.save(epz_path)
+
         ids = [u.id for u in units]
         view = _SnapshotView(
             ids=ids,
@@ -1374,6 +1436,7 @@ class LocalEngine:
             imported_by_file=imported_by_file,
             raw_imports_by_file=raw_imports,
             refs_by_file=refs_by_file,
+            ann_index=ann_index,
         )
         self._view = view
         self._view_signature = sig
@@ -1395,6 +1458,7 @@ class LocalEngine:
             "units_indexed": len(view.units),
             "languages": dict(lang_counts.most_common()),
             "semantic_ready": self._static is not None,
+            "ann_backend": "epzero" if view.ann_index is not None else "exact",
             "ranker_ready": self._ranker is not None,
             "confidence_ready": self._confidence is not None,
             "reranker_ready": self.rerank_adapter is not None,
@@ -1455,8 +1519,30 @@ class LocalEngine:
         title_sem: np.ndarray | None = None
         if self._static is not None and view.embeddings is not None:
             qvecs = self._static.encode([query, title])
-            sem = (view.embeddings @ qvecs[0]).astype(np.float32)
-            title_sem = (view.embeddings @ qvecs[1]).astype(np.float32)
+            if view.ann_index is not None:
+                n_u = len(view.units)
+                q_idx, q_sim = view.ann_index.search(
+                    qvecs[0], k=min(256, n_u), vectors=view.embeddings
+                )
+                t_idx, t_sim = view.ann_index.search(
+                    qvecs[1], k=min(128, n_u), vectors=view.embeddings
+                )
+                lex_cands = set(top_k(lex, min(150, n_u)).tolist())
+                lex_cands.update(top_k(title_lex, min(40, n_u)).tolist())
+                if code:
+                    lex_cands.update(top_k(code_lex, min(40, n_u)).tolist())
+                union_idx = np.array(
+                    sorted(lex_cands | set(q_idx.tolist()) | set(t_idx.tolist())), dtype=np.int64
+                )
+                sem = np.full(n_u, -1.0, dtype=np.float32)
+                title_sem = np.full(n_u, -1.0, dtype=np.float32)
+                if len(union_idx):
+                    sub = view.embeddings[union_idx]
+                    sem[union_idx] = (sub @ qvecs[0]).astype(np.float32)
+                    title_sem[union_idx] = (sub @ qvecs[1]).astype(np.float32)
+            else:
+                sem = (view.embeddings @ qvecs[0]).astype(np.float32)
+                title_sem = (view.embeddings @ qvecs[1]).astype(np.float32)
 
         onnx_enc = self._get_onnx_encoder()
         if onnx_enc is not None and view.units:
@@ -2050,9 +2136,8 @@ class LocalEngine:
                     return False
             return True
 
-        filtered = [u for u in all_units if _matches_filters(u)]
-
         pattern: re.Pattern[str] | None = None
+        trigram_prefiltered = False
         if parsed.regex_pattern:
             flags = 0 if parsed.case_sensitive else re.IGNORECASE
             try:
@@ -2064,6 +2149,27 @@ class LocalEngine:
                     "filters": parsed.to_dict(),
                     "hits": [],
                 }
+            if len(all_units) >= 64:
+                if include_modules:
+                    if view.trigram_all is None:
+                        view.trigram_all = TrigramIndex([u.text for u in all_units])
+                    t_idx = view.trigram_all
+                else:
+                    if view.trigram_units is None:
+                        view.trigram_units = TrigramIndex([u.text for u in all_units])
+                    t_idx = view.trigram_units
+                cand_ids = t_idx.candidates_for_regex(parsed.regex_pattern)
+                if cand_ids is not None:
+                    trigram_prefiltered = True
+                    filtered = [
+                        all_units[i] for i in sorted(cand_ids) if _matches_filters(all_units[i])
+                    ]
+                else:
+                    filtered = [u for u in all_units if _matches_filters(u)]
+            else:
+                filtered = [u for u in all_units if _matches_filters(u)]
+        else:
+            filtered = [u for u in all_units if _matches_filters(u)]
 
         lex_scores: np.ndarray | None = None
         sem_scores: np.ndarray | None = None
@@ -2130,6 +2236,7 @@ class LocalEngine:
             "query": query,
             "filters": parsed.to_dict(),
             "total_matched": len(scored),
+            "trigram_prefiltered": trigram_prefiltered,
             "index_ms": round(index_ms, 1),
             "query_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             "hits": results,
@@ -2461,10 +2568,25 @@ def parse_search_query(
     `sym:`, `calls:`, `calledby:`, `imports:`, `tests:`, `/regex/`) from a query string."""
     if default_regex:
         return ParsedQuery(free_text="", regex_pattern=raw, case_sensitive=case_sensitive)
+    # Extract /regex/i? tokens before shlex.split so regex backslashes (\s, \(, \d) are preserved verbatim.
+    regex_pat: str | None = None
+    cs = case_sensitive
+
+    def _extract_slash_regex(match: re.Match[str]) -> str:
+        nonlocal regex_pat, cs
+        tok = match.group(0)
+        if tok.endswith("/i"):
+            regex_pat = tok[1:-2]
+            cs = False
+        else:
+            regex_pat = tok[1:-1]
+        return " "
+
+    cleaned_raw = re.sub(r"(?<!\S)/(?:\\.|[^/\s])+/i?(?!\S)", _extract_slash_regex, raw)
     try:
-        tokens = shlex.split(raw)
+        tokens = shlex.split(cleaned_raw)
     except ValueError:
-        tokens = raw.split()
+        tokens = cleaned_raw.split()
     langs: list[str] = []
     paths: list[str] = []
     exclude_paths: list[str] = []
@@ -2476,8 +2598,6 @@ def parse_search_query(
     imports: list[str] = []
     free: list[str] = []
     tests = "no"
-    regex_pat: str | None = None
-    cs = case_sensitive
 
     for tok in tokens:
         if len(tok) >= 3 and tok.startswith("/") and tok.endswith(("/", "/i")):

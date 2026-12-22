@@ -134,6 +134,51 @@ describe("3-tier universal browser language engine", () => {
     expect(third.sha).not.toBe(first.sha);
   });
 
+  it("extracts advanced C++ templates/operators/ctors and C# generics/expression-bodied members", () => {
+    const cpp = [
+      "template <typename Context, typename T>",
+      "FMT_CONSTEXPR auto BasicFormatter<Char>::format_value(",
+      "    Context& ctx,",
+      "    const T& value) noexcept(true) -> decltype(ctx.out()) {",
+      "  return ctx.out();",
+      "}",
+      "class Buffer {",
+      "public:",
+      "  explicit Buffer(size_t n)",
+      "      : size_(n) {",
+      "  }",
+      "  ~Buffer() {",
+      "  }",
+      "  friend std::ostream& operator<<(std::ostream& os, const Buffer& b) {",
+      "    return os;",
+      "  }",
+      "};",
+    ].join("\n");
+    const cppNames = new Set(chunkUniversal(cpp, "include/fmt/format.h").map((u) => u.qualname));
+    expect(cppNames.has("BasicFormatter.format_value")).toBe(true);
+    expect(cppNames.has("Buffer.Buffer")).toBe(true);
+    expect(cppNames.has("Buffer.~Buffer")).toBe(true);
+    expect(cppNames.has("Buffer.operator<<")).toBe(true);
+
+    const cs = [
+      "public static partial class StringHumanizer",
+      "{",
+      "    [MethodImpl(MethodImplOptions.AggressiveInlining)]",
+      "    public static TTarget MapValue<TSource, TTarget>(",
+      "        TSource source,",
+      "        bool strict = true)",
+      "        where TTarget : class",
+      "    {",
+      "        return default;",
+      "    }",
+      "    public static string Humanize(this string input) => input.Trim();",
+      "}",
+    ].join("\n");
+    const csNames = new Set(chunkUniversal(cs, "src/Humanizer.cs").map((u) => u.qualname));
+    expect(csNames.has("StringHumanizer.MapValue")).toBe(true);
+    expect(csNames.has("StringHumanizer.Humanize")).toBe(true);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
   });

@@ -67,7 +67,10 @@ def _gold_symbols_from_diff(
         rel = (pf.path or "").replace("\\", "/")
         if not rel or universal.is_universal_test_path(rel):
             continue
-        if universal.detect_language(rel, allow_tier3=False) != target_lang:
+        det = universal.detect_language(rel, allow_tier3=False)
+        if det != target_lang and not (
+            target_lang == "cpp" and det == "c" and rel.lower().endswith(".h")
+        ):
             continue
         base_blob = _git(repo_dir, "show", f"{base_sha}:{rel}", timeout=30.0)
         if not base_blob or b"\0" in base_blob:

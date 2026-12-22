@@ -428,3 +428,220 @@ def test_pace_scripts_helpers_and_lf_line_endings() -> None:
     # Negative Platt intercept corrects Tier-2 overconfidence cleanly while remaining monotonic.
     assert 0.0 < _apply_tier2_platt(0.2) < _apply_tier2_platt(0.5) < _apply_tier2_platt(0.8) < 1.0
     assert _apply_tier2_platt(0.5) < 0.5
+
+
+def test_cpp_and_csharp_advanced_universal_parsing_and_header_linking(tmp_path: Path) -> None:
+    from allfather.parsing.universal import extract_universal_symbols
+
+    cpp_src = (
+        "template <typename Context, typename T>\n"
+        "FMT_CONSTEXPR auto BasicFormatter<Char>::format_value(\n"
+        "    Context& ctx,\n"
+        "    const T& value) noexcept(true) -> decltype(ctx.out()) {\n"
+        "  return ctx.out();\n"
+        "}\n\n"
+        "class Buffer {\n"
+        "public:\n"
+        "  explicit Buffer(size_t n)\n"
+        "      : size_(n) {\n"
+        "  }\n"
+        "  ~Buffer() {\n"
+        "  }\n"
+        "  friend std::ostream& operator<<(std::ostream& os, const Buffer& b) {\n"
+        "    return os;\n"
+        "  }\n"
+        "};\n"
+    )
+    cpp_syms = {
+        s.qualname
+        for s in extract_universal_symbols(cpp_src.encode("utf-8"), "include/fmt/format.h", "cpp")
+    }
+    assert "BasicFormatter.format_value" in cpp_syms
+    assert "Buffer.Buffer" in cpp_syms
+    assert "Buffer.~Buffer" in cpp_syms
+    assert "Buffer.operator<<" in cpp_syms
+
+    cs_src = (
+        "public static partial class StringHumanizer\n"
+        "{\n"
+        "    [MethodImpl(MethodImplOptions.AggressiveInlining)]\n"
+        "    public static TTarget MapValue<TSource, TTarget>(\n"
+        "        TSource source,\n"
+        "        bool strict = true)\n"
+        "        where TTarget : class\n"
+        "    {\n"
+        "        return default;\n"
+        "    }\n\n"
+        "    public static string Humanize(this string input) => input.Trim();\n"
+        "}\n"
+    )
+    cs_syms = {
+        s.qualname
+        for s in extract_universal_symbols(cs_src.encode("utf-8"), "src/Humanizer.cs", "csharp")
+    }
+    assert "StringHumanizer.MapValue" in cs_syms
+    assert "StringHumanizer.Humanize" in cs_syms
+
+    # Header <-> implementation sibling linking across include/ and src/
+    (tmp_path / "include" / "fmt").mkdir(parents=True)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "include" / "fmt" / "format.h").write_text(cpp_src, encoding="utf-8")
+    (tmp_path / "src" / "format.cc").write_text(
+        "int write_buffer(int x) {\n  return x + 1;\n}\n", encoding="utf-8"
+    )
+    eng = LocalEngine(tmp_path, assets_dir=ASSETS, use_semantic=False, persist_cache=False)
+    view, _ = eng.sync()
+    assert "include/fmt/format.h" in view.imports_by_file["src/format.cc"]
+    assert "src/format.cc" in view.imported_by_file["include/fmt/format.h"]
+
+
+def test_epzero_ann_backend_and_local_engine_integration(tmp_path: Path) -> None:
+    from allfather.search.epzero_index import EpzeroVectorIndex
+
+    class _FakeEpzIndex:
+        def __init__(self, vecs: np.ndarray) -> None:
+            self.vecs = vecs.copy()
+            self.saved_to: str | None = None
+
+        def search(self, queries: np.ndarray, k: int = 10):
+            sims = queries @ self.vecs.T
+            order = np.argsort(-sims, axis=1)[:, :k]
+            dists = 1.0 - np.take_along_axis(sims, order, axis=1)
+            return order.astype(np.int64), dists.astype(np.float32)
+
+        def save(self, path: str) -> None:
+            self.saved_to = path
+            Path(path).write_bytes(b"EPZ")
+
+        def add(self, vectors: np.ndarray, ids: np.ndarray) -> None:
+            self.vecs = np.vstack([self.vecs, vectors])
+
+        def delete(self, ids: list[int]) -> None:
+            pass
+
+        def maintain(self, dry_run: bool = False) -> dict:
+            return {"dry_run": dry_run, "ok": True}
+
+    class _FakeEpzMod:
+        def __init__(self) -> None:
+            self.built = 0
+            self.loaded = 0
+            self.last: _FakeEpzIndex | None = None
+
+        def build(self, vecs: np.ndarray, metric: str = "cosine", recall: float = 0.95):
+            self.built += 1
+            self.last = _FakeEpzIndex(vecs)
+            return self.last
+
+        def load(self, path: str):
+            self.loaded += 1
+            return self.last
+
+    mod = _FakeEpzMod()
+    rng = np.random.default_rng(7)
+    vecs = rng.standard_normal((16, 8)).astype(np.float32)
+    vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+    idx = EpzeroVectorIndex.build(vecs, recall=0.98, backend=mod)
+    assert idx is not None and mod.built == 1
+    got_i, got_s = idx.search(vecs[3], k=5, vectors=vecs)
+    assert int(got_i[0]) == 3 and got_s[0] > 0.99
+    assert idx.maintain(dry_run=True)["ok"] is True
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "payments.py").write_text(
+        "def verify_charge(amount: float) -> bool:\n    return amount > 0\n\n"
+        "def refund_invoice(inv_id: str) -> str:\n    return f'refunded:{inv_id}'\n",
+        encoding="utf-8",
+    )
+    eng = LocalEngine(
+        tmp_path,
+        assets_dir=ASSETS,
+        persist_cache=False,
+        ann="epzero",
+        ann_threshold=1,
+    )
+    eng._ann_backend = mod
+    st = eng.status()
+    assert st["ann_backend"] == "epzero"
+    loc = eng.locate("refund_invoice fails to return refunded string")
+    assert loc.hits[0].qualname == "refund_invoice"
+
+
+def test_trigram_inverted_index_prefilters_regex_search(tmp_path: Path) -> None:
+    from allfather.search.trigram import TrigramIndex
+
+    docs = [f"def helper_{i}(x):\n    return x + {i}\n" for i in range(80)]
+    docs[37] = "def decrypt_session_cookie(raw_token):\n    return verify_hmac_sig(raw_token)\n"
+    t_idx = TrigramIndex(docs)
+    cands = t_idx.candidates_for_regex(r"(verify_hmac_sig|missing_fn)\s*\(")
+    assert cands == {37}
+    assert t_idx.candidates_for_regex(r"\d+") is None  # zero-false-negative fallback
+
+    (tmp_path / "src").mkdir()
+    for i in range(70):
+        body = (
+            "def decrypt_session_cookie(raw):\n    return verify_hmac_sig(raw)\n"
+            if i == 33
+            else f"def worker_{i}(v):\n    return v * {i}\n"
+        )
+        (tmp_path / "src" / f"m_{i:02d}.py").write_text(body, encoding="utf-8")
+
+    eng = LocalEngine(tmp_path, assets_dir=ASSETS, use_semantic=False, persist_cache=False)
+    res = eng.search_code("/verify_hmac_sig\\s*\\(/")
+    assert res["trigram_prefiltered"] is True
+    assert res["total_matched"] == 1
+    assert res["hits"][0]["qualname"] == "decrypt_session_cookie"
+
+
+def test_transparent_daemon_client_and_vimgrep_format(tmp_path: Path, monkeypatch, capsys) -> None:
+    from allfather.cli import main as cli_main
+    from allfather.daemon import register_daemon, unregister_daemon
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "auth.py").write_text(
+        "def verify_session_token(tok: str) -> bool:\n"
+        "    return len(tok) > 12\n\n"
+        "def handle_login(tok: str) -> bool:\n"
+        "    return verify_session_token(tok)\n",
+        encoding="utf-8",
+    )
+
+    reg_path = tmp_path / "daemon.json"
+    monkeypatch.setenv("ALLFATHER_DAEMON_REGISTRY", str(reg_path))
+
+    hub = WorkspaceHub({"app": tmp_path}, assets_dir=ASSETS, use_semantic=False)
+    server = make_http_server(hub, host="127.0.0.1", port=0)
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}"
+    register_daemon(url, {"app": tmp_path})
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    try:
+        # CLI locate transparently hits the warm daemon and emits vimgrep format!
+        cli_main(["locate", "--path", str(tmp_path), "--format", "vimgrep", "verify_session_token"])
+        loc_out = capsys.readouterr().out.strip().splitlines()
+        assert loc_out and loc_out[0].startswith("src/auth.py:1:1:verify_session_token")
+
+        # CLI query vimgrep format
+        cli_main(
+            ["query", "--path", str(tmp_path), "--format", "vimgrep", "/verify_session_token/"]
+        )
+        qry_out = capsys.readouterr().out.strip().splitlines()
+        assert any("src/auth.py:" in ln and ":1:" in ln for ln in qry_out)
+
+        # CLI refs vimgrep format
+        cli_main(["refs", "--path", str(tmp_path), "--format", "vimgrep", "verify_session_token"])
+        ref_out = capsys.readouterr().out.strip().splitlines()
+        assert any(ln.startswith("src/auth.py:5:1:") for ln in ref_out)
+
+        # CLI doctor detects the live daemon!
+        cli_main(["doctor", "--path", str(tmp_path), "--assets", str(ASSETS), "--json"])
+        doc = json.loads(capsys.readouterr().out)
+        assert doc["daemon"]["url"] == url
+        assert doc["daemon"]["mounted_repo"] == "app"
+    finally:
+        unregister_daemon(url)
+        server.shutdown()
+        server.server_close()
+        hub.close()
+    assert not reg_path.exists()

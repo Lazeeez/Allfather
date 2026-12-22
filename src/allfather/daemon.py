@@ -8,13 +8,17 @@ Zero external dependencies (Python stdlib ThreadingHTTPServer bound strictly to 
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
 from allfather.local import LocalEngine, default_assets_dir
+from allfather.search.epzero_index import default_ann_mode
 
 
 class WorkspaceHub:
@@ -28,6 +32,7 @@ class WorkspaceHub:
         use_semantic: bool = True,
         rerank_adapter: Path | None = None,
         watch: bool = False,
+        ann: str | None = None,
     ) -> None:
         if not repos:
             raise ValueError("WorkspaceHub requires at least one repository")
@@ -41,6 +46,7 @@ class WorkspaceHub:
                 assets_dir=resolved_assets,
                 use_semantic=use_semantic,
                 rerank_adapter=rerank_adapter,
+                ann=ann or default_ann_mode(),
             )
             if watch:
                 eng.start_watcher()
@@ -281,3 +287,93 @@ def parse_repo_specs(specs: list[str]) -> dict[str, Path]:
             idx += 1
         repos[key] = path
     return repos
+
+
+def daemon_registry_path() -> Path:
+    env = os.environ.get("ALLFATHER_DAEMON_REGISTRY")
+    if env:
+        return Path(env)
+    return Path.home() / ".cache" / "allfather" / "daemon.json"
+
+
+def register_daemon(url: str, repos: dict[str, Path]) -> Path:
+    """Persist active localhost daemon metadata so CLI commands reuse the warm server."""
+    reg = daemon_registry_path()
+    reg.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        "url": url.rstrip("/"),
+        "pid": os.getpid(),
+        "started_at": time.time(),
+        "repos": {name: str(p.resolve()) for name, p in repos.items()},
+    }
+    reg.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return reg
+
+
+def unregister_daemon(url: str | None = None) -> None:
+    reg = daemon_registry_path()
+    if not reg.is_file():
+        return
+    try:
+        if url is not None:
+            data = json.loads(reg.read_text(encoding="utf-8"))
+            if data.get("url") != url.rstrip("/"):
+                return
+        reg.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def discover_daemon(root: Path | None = None) -> tuple[str, str | None] | None:
+    """Return `(base_url, mounted_repo_name)` if a live daemon serves `root` (or any repo)."""
+    env_url = os.environ.get("ALLFATHER_DAEMON_URL", "").strip().rstrip("/")
+    if env_url:
+        return env_url, None
+    reg = daemon_registry_path()
+    if not reg.is_file():
+        return None
+    try:
+        data = json.loads(reg.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    url = str(data.get("url") or "").rstrip("/")
+    repos: dict[str, str] = data.get("repos") or {}
+    if not url:
+        return None
+    if root is None:
+        return url, None
+    resolved = str(root.resolve())
+    for name, mounted in repos.items():
+        if str(Path(mounted).resolve()) == resolved:
+            return url, name
+    return None
+
+
+def try_daemon_call(
+    root: Path,
+    endpoint: str,
+    payload: dict[str, Any],
+    *,
+    timeout: float = 2.5,
+) -> dict[str, Any] | None:
+    """Forward a CLI request to a warm localhost daemon if one mounts `root`; else return None."""
+    found = discover_daemon(root)
+    if found is None:
+        return None
+    url, repo_name = found
+    body = dict(payload)
+    if repo_name and "repo" not in body:
+        body["repo"] = repo_name
+    req = urllib.request.Request(
+        f"{url}{endpoint}",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            return json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError):
+        return None

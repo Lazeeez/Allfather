@@ -406,6 +406,7 @@ _C_STYLE_KEYWORDS = frozenset(
         "if",
         "else",
         "for",
+        "foreach",
         "while",
         "switch",
         "case",
@@ -417,6 +418,11 @@ _C_STYLE_KEYWORDS = frozenset(
         "typeof",
         "alignof",
         "decltype",
+        "static_assert",
+        "lock",
+        "fixed",
+        "checked",
+        "unchecked",
         "new",
         "delete",
         "using",
@@ -813,14 +819,208 @@ def _detect_decl(clean_line: str, raw_line: str, lang: str) -> tuple[str, str] |
     return None
 
 
+_C_LIKE_LANGS = frozenset(
+    {"c", "cpp", "csharp", "dart", "groovy", "objc", "d", "vlang", "odin", "java"}
+)
+_LEADING_ATTR_RE = re.compile(r"^\s*(?:\[\[[^\]]*\]\]|\[[^\]]*\])\s*")
+_LEADING_TEMPLATE_RE = re.compile(r"^\s*template\s*<[^;{}]*>\s*")
+_LEADING_MACRO_RE = re.compile(r"^\s*[A-Z][A-Z0-9_]{2,}(?:\([^)]*\))?\s+")
+_C_OPERATOR_RE = re.compile(
+    r"(?:([A-Za-z_]\w*(?:<[^;{}()]*>)?(?:::[A-Za-z_]\w*(?:<[^;{}()]*>)?)*)::)?(operator\s*(?:\(\)|\[\]|<<=|>>=|<=|>=|==|!=|<=>|&&|\|\||->\*|->|\+\+|--|<<|>>|\+=|-=|\*=|/=|%=|&=|\|=|\^=|[+\-*/%^&|~!=<>,]))\s*\("
+)
+_C_QUAL_NAME_RE = re.compile(
+    r"(?:^|[\s*&>])((?:[A-Za-z_]\w*(?:<[^;{}()]*>)?::)*~?[A-Za-z_]\w*)(?:<[^;{}()]*>)?\s*\("
+)
+_C_CTOR_RE = re.compile(
+    r"^\s*(?:(?:explicit|constexpr|consteval|inline|public|private|protected|internal|static|virtual)\s+)*"
+    r"((?:[A-Za-z_]\w*(?:<[^;{}()]*>)?::)?~?[A-Za-z_]\w*)\s*\("
+)
+_STRIP_TEMPLATE_ARGS_RE = re.compile(r"<[^<>]*>")
+
+
+def _clean_cpp_qualname(raw: str) -> str:
+    s = raw.strip()
+    for _ in range(3):
+        nxt = _STRIP_TEMPLATE_ARGS_RE.sub("", s)
+        if nxt == s:
+            break
+        s = nxt
+    s = re.sub(r"\s+", "", s)
+    return s.replace("::", ".")
+
+
+def _strip_c_prefixes(sig: str) -> str:
+    s = sig.strip()
+    for _ in range(6):
+        prev = s
+        s = _LEADING_ATTR_RE.sub("", s)
+        s = _LEADING_TEMPLATE_RE.sub("", s)
+        s = _LEADING_MACRO_RE.sub("", s)
+        if s == prev:
+            break
+    return s
+
+
+def _detect_c_like_decl(
+    sig: str, lang: str, parent_classes: list[str]
+) -> tuple[str, str, bool] | None:
+    """Detect C/C++/C# functions, out-of-line methods, templates, operators, constructors,
+    and C# expression-bodied members (`=>`). Returns (name, kind, is_expr_bodied)."""
+    s = _strip_c_prefixes(sig)
+    if not s or "(" not in s:
+        return None
+    if s.startswith(("#", "return ", "else ", "case ", "throw ", "delete ", "using ")):
+        return None
+    # Find the matching closing paren of the parameter list
+    open_p = s.find("(")
+    depth = 0
+    close_p = -1
+    for i in range(open_p, len(s)):
+        ch = s[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                close_p = i
+                break
+    if close_p < 0:
+        return None
+
+    head = s[: open_p + 1]
+    tail = s[close_p + 1 :].strip()
+    is_expr_bodied = lang == "csharp" and tail.startswith("=>")
+
+    # Reject function calls / prototypes ending with `;` (unless C# `=>` expression-bodied member)
+    if not is_expr_bodied:
+        if tail.startswith(";"):
+            return None
+        if "{" not in tail and (
+            not tail
+            or tail[0]
+            not in (
+                "{",
+                ":",
+                "-",
+                "c",
+                "n",
+                "o",
+                "f",
+                "v",
+                "r",
+                "w",
+                "t",
+                "A",
+                "F",
+                "N",
+                "J",
+                "M",
+            )
+        ):
+            return None
+        if ";" in tail and "{" not in tail:
+            return None
+
+    # 1. C++ operator overloads (e.g. `operator<<`, `basic_json::operator[]`; also inside `.h` headers)
+    if lang in ("c", "cpp") and "operator" in head:
+        mop = _C_OPERATOR_RE.search(head)
+        if mop:
+            prefix = f"{_clean_cpp_qualname(mop.group(1))}." if mop.group(1) else ""
+            op_name = re.sub(r"\s+", "", mop.group(2))
+            return f"{prefix}{op_name}", FUNCTION, False
+
+    # 2. Standard return-type + qualified/generic name before `(`
+    m = _C_FUNC_RE.match(s)
+    if m:
+        raw_name = m.group(1)
+        cleaned = _clean_cpp_qualname(raw_name)
+        short = cleaned.rsplit(".", 1)[-1].lstrip("~")
+        if short and short.lower() not in _C_STYLE_KEYWORDS:
+            return cleaned, FUNCTION, is_expr_bodied
+
+    # 3. Multi-word / template / generic / out-of-line signatures: scan last identifier before `(`
+    before_paren = s[:open_p].rstrip()
+    # Reject control-flow or assignment statements like `auto x = foo(`
+    if "=" in before_paren and "operator" not in before_paren:
+        return None
+    matches = list(_C_QUAL_NAME_RE.finditer(head))
+    if matches:
+        raw_name = matches[-1].group(1)
+        cleaned = _clean_cpp_qualname(raw_name)
+        short = cleaned.rsplit(".", 1)[-1].lstrip("~")
+        if short and short.lower() not in _C_STYLE_KEYWORDS:
+            # Must either have a return-type token before it, OR be a constructor/destructor
+            prefix_before = head[: matches[-1].start()].strip()
+            parent_short = parent_classes[-1].rsplit(".", 1)[-1] if parent_classes else ""
+            is_ctor_dtor = (
+                short == parent_short
+                or raw_name.startswith("~")
+                or ("::" in raw_name and raw_name.split("::")[-2].split("<")[0] == short)
+            )
+            if prefix_before or is_ctor_dtor:
+                return cleaned, FUNCTION, is_expr_bodied
+
+    # 4. Bare constructor / destructor with optional modifiers
+    mc = _C_CTOR_RE.match(head)
+    if mc:
+        cleaned = _clean_cpp_qualname(mc.group(1))
+        short = cleaned.rsplit(".", 1)[-1].lstrip("~")
+        parent_short = parent_classes[-1].rsplit(".", 1)[-1] if parent_classes else ""
+        if (
+            short
+            and short.lower() not in _C_STYLE_KEYWORDS
+            and (short == parent_short or cleaned.startswith("~") or "." in cleaned)
+        ):
+            return cleaned, FUNCTION, is_expr_bodied
+
+    return None
+
+
+def _join_c_signature(clean: list[str], idx: int, max_lines: int = 6) -> tuple[str, int]:
+    """Join a potentially multi-line C/C++/C# signature starting at `idx`, returning (sig, last_idx)."""
+    first = clean[idx].strip()
+    if not first or first.startswith("#"):
+        return clean[idx], idx
+    # Only look ahead when the line has an open paren without closing, or a trailing `)` without `{`/`;`
+    opens = first.count("(")
+    closes = first.count(")")
+    needs_more = (opens > closes) or (
+        opens > 0
+        and opens == closes
+        and "{" not in first
+        and ";" not in first
+        and "=>" not in first
+    )
+    if not needs_more:
+        return clean[idx], idx
+    parts = [first]
+    last = idx
+    n = len(clean)
+    for j in range(idx + 1, min(n, idx + max_lines)):
+        nxt = clean[j].strip()
+        if not nxt:
+            break
+        parts.append(nxt)
+        last = j
+        opens += nxt.count("(")
+        closes += nxt.count(")")
+        if "{" in nxt or ";" in nxt or "=>" in nxt:
+            break
+        if opens > 0 and opens == closes and nxt.endswith(")"):
+            # Peek one more line for `{`, `where`, `->`, `:` or `=>`
+            continue
+    return " ".join(parts), last
+
+
 def _extract_brace_symbols(
     lines: list[str], clean: list[str], path: str, lang: str
 ) -> list[Symbol]:
     n = len(lines)
     symbols: list[Symbol] = []
-    # Stack entries: (qualname, kind, start_line, open_depth, pending_brace)
+    # Stack entries: [qualname, kind, start_line, open_depth, pending_brace, max_pending_span]
     stack: list[list] = []
     brace_depth = 0
+    skip_until = -1
 
     for idx in range(n):
         ln_no = idx + 1
@@ -828,22 +1028,54 @@ def _extract_brace_symbols(
         opens = c_ln.count("{")
         closes = c_ln.count("}")
 
-        decl = _detect_decl(c_ln, lines[idx], lang)
-        if decl is not None:
-            raw_name, kind = decl
-            # If the top of stack is a class/struct/namespace, qualify methods inside it
-            parent_scopes = [item[0] for item in stack if item[1] == CLASS]
-            if parent_scopes and "." not in raw_name:
-                qual = f"{parent_scopes[-1]}.{raw_name}"
-                if kind == FUNCTION:
-                    kind = METHOD
-            else:
-                qual = raw_name
+        if idx > skip_until:
             in_func = any(item[1] in (FUNCTION, METHOD) for item in stack)
-            if not in_func:
-                # Track scope opening at current brace_depth
-                pending = opens == 0
-                stack.append([qual, kind, ln_no, brace_depth, pending])
+            parent_scopes = [item[0] for item in stack if item[1] == CLASS]
+            decl = _detect_decl(c_ln, lines[idx], lang)
+            expr_end_line: int | None = None
+            max_pending = 2
+
+            if decl is None and not in_func and lang in _C_LIKE_LANGS:
+                sig_str, sig_end = _join_c_signature(clean, idx)
+                c_decl = _detect_c_like_decl(sig_str, lang, parent_scopes)
+                if c_decl is not None:
+                    raw_name, kind, is_expr = c_decl
+                    decl = (raw_name, kind)
+                    max_pending = max(3, (sig_end - idx) + 3)
+                    if is_expr:
+                        # Scan forward to `;` for C# expression-bodied member
+                        end_j = sig_end
+                        while end_j < min(n - 1, sig_end + 8) and ";" not in clean[end_j]:
+                            end_j += 1
+                        expr_end_line = end_j + 1
+                        skip_until = end_j
+                    elif sig_end > idx:
+                        # Avoid re-matching continuation lines of the same signature
+                        skip_until = sig_end - 1
+
+            if decl is not None and not in_func:
+                raw_name, kind = decl
+                if parent_scopes and "." not in raw_name:
+                    qual = f"{parent_scopes[-1]}.{raw_name}"
+                    if kind == FUNCTION:
+                        kind = METHOD
+                else:
+                    qual = raw_name
+                if expr_end_line is not None:
+                    symbols.append(
+                        Symbol(
+                            path=path,
+                            qualname=qual,
+                            kind=kind,
+                            start_line=ln_no,
+                            end_line=expr_end_line,
+                            col=len(lines[idx]) - len(lines[idx].lstrip()),
+                            nested=False,
+                        )
+                    )
+                else:
+                    pending = opens == 0
+                    stack.append([qual, kind, ln_no, brace_depth, pending, max_pending])
 
         brace_depth = max(0, brace_depth + opens - closes)
 
@@ -855,7 +1087,7 @@ def _extract_brace_symbols(
 
         # Close any stack frames whose brace block has finished
         while stack and not stack[-1][4] and brace_depth <= stack[-1][3]:
-            qual, kind, start_line, _, _ = stack.pop()
+            qual, kind, start_line, _, _, _ = stack.pop()
             symbols.append(
                 Symbol(
                     path=path,
@@ -867,23 +1099,28 @@ def _extract_brace_symbols(
                     nested=False,
                 )
             )
-        # Drop single-line declarations (e.g. forward declarations or `type X = ...;`)
-        if stack and stack[-1][4] and (ln_no - stack[-1][2]) >= 2 and "{" not in c_ln:
-            qual, kind, start_line, _, _ = stack.pop()
-            symbols.append(
-                Symbol(
-                    path=path,
-                    qualname=qual,
-                    kind=kind,
-                    start_line=start_line,
-                    end_line=start_line,
-                    col=len(lines[start_line - 1]) - len(lines[start_line - 1].lstrip()),
-                    nested=False,
-                )
-            )
+        # Drop pending forward declarations / prototypes cleanly
+        if stack and stack[-1][4]:
+            if ";" in c_ln and "{" not in c_ln and lang in _C_LIKE_LANGS:
+                # C/C++/C# prototype ending with `;` without body
+                stack.pop()
+            elif (ln_no - stack[-1][2]) >= stack[-1][5] and "{" not in c_ln:
+                qual, kind, start_line, _, _, _ = stack.pop()
+                if lang not in _C_LIKE_LANGS:
+                    symbols.append(
+                        Symbol(
+                            path=path,
+                            qualname=qual,
+                            kind=kind,
+                            start_line=start_line,
+                            end_line=start_line,
+                            col=len(lines[start_line - 1]) - len(lines[start_line - 1].lstrip()),
+                            nested=False,
+                        )
+                    )
 
     while stack:
-        qual, kind, start_line, _, _ = stack.pop()
+        qual, kind, start_line, _, _, _ = stack.pop()
         symbols.append(
             Symbol(
                 path=path,
