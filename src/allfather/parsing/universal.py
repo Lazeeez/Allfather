@@ -835,6 +835,10 @@ _C_CTOR_RE = re.compile(
     r"^\s*(?:(?:explicit|constexpr|consteval|inline|public|private|protected|internal|static|virtual)\s+)*"
     r"((?:[A-Za-z_]\w*(?:<[^;{}()]*>)?::)?~?[A-Za-z_]\w*)\s*\("
 )
+_CS_PROP_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|new|readonly|required|unsafe|extern)\s+)+"
+    r"[A-Za-z_][\w.<>,?\[\]\s]{0,60}?\s+([A-Za-z_]\w*)\s*(?:=>|\{)"
+)
 _STRIP_TEMPLATE_ARGS_RE = re.compile(r"<[^<>]*>")
 
 
@@ -865,9 +869,18 @@ def _detect_c_like_decl(
     sig: str, lang: str, parent_classes: list[str]
 ) -> tuple[str, str, bool] | None:
     """Detect C/C++/C# functions, out-of-line methods, templates, operators, constructors,
-    and C# expression-bodied members (`=>`). Returns (name, kind, is_expr_bodied)."""
+    and C# properties / expression-bodied members (`=>`). Returns (name, kind, is_expr_bodied)."""
     s = _strip_c_prefixes(sig)
-    if not s or "(" not in s:
+    if not s:
+        return None
+    if lang == "csharp" and "(" not in s:
+        mp = _CS_PROP_RE.match(s)
+        if mp:
+            pname = mp.group(1)
+            if pname and pname.lower() not in _C_STYLE_KEYWORDS:
+                return pname, FUNCTION, "=>" in s
+        return None
+    if "(" not in s:
         return None
     if s.startswith(("#", "return ", "else ", "case ", "throw ", "delete ", "using ")):
         return None

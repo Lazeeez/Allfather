@@ -35,4 +35,5 @@ cd "$REPO"
   --work-dir "$WORK" \
   --per-repo "${PER_REPO:-12}" \
   --rerank \
+  --rerank-depth "${RERANK_DEPTH:-80}" \
   --cluster

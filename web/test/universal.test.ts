@@ -172,11 +172,15 @@ describe("3-tier universal browser language engine", () => {
       "        return default;",
       "    }",
       "    public static string Humanize(this string input) => input.Trim();",
+      "    public bool IsValid { get { return true; } }",
+      "    public string Summary => \"ok\";",
       "}",
     ].join("\n");
     const csNames = new Set(chunkUniversal(cs, "src/Humanizer.cs").map((u) => u.qualname));
     expect(csNames.has("StringHumanizer.MapValue")).toBe(true);
     expect(csNames.has("StringHumanizer.Humanize")).toBe(true);
+    expect(csNames.has("StringHumanizer.IsValid")).toBe(true);
+    expect(csNames.has("StringHumanizer.Summary")).toBe(true);
   });
 
   afterEach(() => {

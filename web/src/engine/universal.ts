@@ -432,6 +432,7 @@ const LEADING_MACRO_RE = /^\s*[A-Z][A-Z0-9_]{2,}(?:\([^)]*\))?\s+/;
 const C_OPERATOR_RE = /(?:([A-Za-z_]\w*(?:<[^;{}()]*>)?(?:::[A-Za-z_]\w*(?:<[^;{}()]*>)?)*)::)?(operator\s*(?:\(\)|\[\]|<<=|>>=|<=|>=|==|!=|<=>|&&|\|\||->\*|->|\+\+|--|<<|>>|\+=|-=|\*=|\/=|%=|&=|\|=|\^=|[+\-*/%^&|~!=<>,]))\s*\(/;
 const C_QUAL_NAME_RE = /(?:^|[\s*&>])((?:[A-Za-z_]\w*(?:<[^;{}()]*>)?::)*~?[A-Za-z_]\w*)(?:<[^;{}()]*>)?\s*\(/g;
 const C_CTOR_RE = /^\s*(?:(?:explicit|constexpr|consteval|inline|public|private|protected|internal|static|virtual)\s+)*((?:[A-Za-z_]\w*(?:<[^;{}()]*>)?::)?~?[A-Za-z_]\w*)\s*\(/;
+const CS_PROP_RE = /^\s*(?:(?:public|private|protected|internal|static|virtual|override|abstract|sealed|new|readonly|required|unsafe|extern)\s+)+[A-Za-z_][\w.<>,?[\]\s]{0,60}?\s+([A-Za-z_]\w*)\s*(?:=>|\{)/;
 
 function cleanCppQualname(raw: string): string {
   let s = raw.trim();
@@ -455,7 +456,13 @@ function stripCPrefixes(sig: string): string {
 
 function detectCLikeDecl(sig: string, lang: string, parentClasses: string[]): [string, UnitKind, boolean] | null {
   const s = stripCPrefixes(sig);
-  if (!s || !s.includes("(")) return null;
+  if (!s) return null;
+  if (lang === "csharp" && !s.includes("(")) {
+    const mp = CS_PROP_RE.exec(s);
+    if (mp && mp[1] && !KEYWORDS.has(mp[1].toLowerCase())) return [mp[1], "function", s.includes("=>")];
+    return null;
+  }
+  if (!s.includes("(")) return null;
   if (/^(?:#|return |else |case |throw |delete |using )/.test(s)) return null;
   const openP = s.indexOf("(");
   let depth = 0;

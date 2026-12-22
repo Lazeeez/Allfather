@@ -547,6 +547,7 @@ def cmd_locate(args: argparse.Namespace) -> None:
         assets_dir=args.assets or default_assets_dir(),
         use_semantic=not args.no_semantic,
         rerank_adapter=adapter,
+        rerank_depth=args.rerank_depth,
         onnx_model=onnx_dir,
         ann=getattr(args, "ann", None) or default_ann_mode(),
     )
@@ -1330,6 +1331,12 @@ def main(argv: list[str] | None = None) -> None:
         help="run local Qwen3 cross-encoder reranker over top 50 (requires dense extra + adapter)",
     )
     loc.add_argument("--rerank-adapter", type=Path, help="explicit path to a local LoRA adapter")
+    loc.add_argument(
+        "--rerank-depth",
+        type=int,
+        default=50,
+        help="number of Stage-2 candidates re-read by Stage-3 cross-encoder (default: 50)",
+    )
     loc.add_argument(
         "--onnx-model",
         type=Path,

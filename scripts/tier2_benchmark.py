@@ -252,8 +252,13 @@ def evaluate_tier2(
             fn_scores_all.append(fn_sc)
             file_scores_all.append(fl_sc)
             by_lang[str(bug["language"])].append(fn_sc)
-            if loc.diagnostics.confidence is not None:
-                cal_probs.append(float(loc.diagnostics.confidence))
+            raw_p = (
+                loc.diagnostics.raw_confidence
+                if loc.diagnostics.raw_confidence is not None
+                else loc.diagnostics.confidence
+            )
+            if raw_p is not None:
+                cal_probs.append(float(raw_p))
                 cal_labels.append(1 if fn_sc.hit[10] > 0 else 0)
             fh.write(
                 json.dumps(
@@ -300,7 +305,7 @@ def main() -> int:
     ap.add_argument("--languages", nargs="+", choices=list(DEFAULT_TIER2_REPOS))
     ap.add_argument("--rerank", action="store_true", help="Enable Stage-3 Qwen3 LoRA cross-encoder")
     ap.add_argument("--rerank-adapter", type=Path, help="Explicit LoRA adapter path")
-    ap.add_argument("--rerank-depth", type=int, default=50)
+    ap.add_argument("--rerank-depth", type=int, default=80)
     ap.add_argument(
         "--cluster", action="store_true", help="Enable deterministic multi-file cluster expansion"
     )

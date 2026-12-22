@@ -728,3 +728,75 @@ def test_multiview_maxsim_history_boost_cluster_and_benchmark_repo(tmp_path: Pat
     assert rep["commits_evaluated"] == 1
     assert rep["function"]["hit@1"] == 1.0
     assert rep["file"]["hit@1"] == 1.0
+
+
+def test_stage3_ce_propagates_to_files_and_csharp_recall_upgrades(tmp_path: Path) -> None:
+    from allfather.local import _enrich_universal_mentions
+    from allfather.parsing.universal import extract_universal_symbols
+    from allfather.rank.mentions import Mentions
+
+    # 1. C# interface-to-concrete mention expansion (`IMapper` -> `Mapper`)
+    m = _enrich_universal_mentions(
+        Mentions.parse("IMapper throws NullReferenceException inside `ITypeMap`", multilang=True),
+        "IMapper throws NullReferenceException inside `ITypeMap`",
+    )
+    assert "Mapper" in m.idents
+    assert "TypeMap" in m.code_idents
+
+    # 2. C# property bodies & expression-bodied properties
+    cs_prop_src = (
+        "namespace AutoMapper.Execution\n"
+        "{\n"
+        "    public class TypeMapPlanBuilder\n"
+        "    {\n"
+        "        public bool IsValid { get { return true; } }\n"
+        '        public string Summary => "ok";\n'
+        "    }\n"
+        "}\n"
+    )
+    syms = {
+        s.qualname
+        for s in extract_universal_symbols(
+            cs_prop_src.encode("utf-8"), "src/Execution/TypeMapPlanBuilder.cs", "csharp"
+        )
+    }
+    assert any(s.endswith("TypeMapPlanBuilder.IsValid") for s in syms)
+    assert any(s.endswith("TypeMapPlanBuilder.Summary") for s in syms)
+
+    # 3. C# namespace `using` resolution + Stage-3 CE path-aware input & file propagation
+    (tmp_path / "src" / "Execution").mkdir(parents=True)
+    (tmp_path / "src" / "Execution" / "TypeMapPlanBuilder.cs").write_text(
+        cs_prop_src, encoding="utf-8"
+    )
+    (tmp_path / "src" / "Mapper.cs").write_text(
+        "using AutoMapper.Execution;\n"
+        "public class Mapper {\n"
+        "    public object Map(object src) {\n"
+        "        return src;\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    eng = LocalEngine(tmp_path, assets_dir=ASSETS, persist_cache=False, rerank_adapter=tmp_path)
+    view, _ = eng.sync()
+    assert "src/Execution/TypeMapPlanBuilder.cs" in view.imports_by_file["src/Mapper.cs"]
+
+    seen_docs: list[str] = []
+
+    class _FakeCE:
+        def score(self, query: str, docs: list[str]) -> np.ndarray:
+            seen_docs.extend(docs)
+            return np.array(
+                [5.0 if "TypeMapPlanBuilder" in d else -5.0 for d in docs], dtype=np.float32
+            )
+
+    eng._ce = _FakeCE()
+    eng._ce_loaded = True
+    loc = eng.locate("IMapper fails to validate plan summary")
+    assert loc.stage == "rerank"
+    assert any(d.startswith("src/") for d in seen_docs)
+    assert loc.files[0].path == "src/Execution/TypeMapPlanBuilder.cs"
+
+    # 4. Universal CE sbatch LF check
+    univ_sbatch = (ROOT / "cluster" / "research" / "train_universal_ce.sbatch").read_bytes()
+    assert b"\r\n" not in univ_sbatch and univ_sbatch.startswith(b"#!/")

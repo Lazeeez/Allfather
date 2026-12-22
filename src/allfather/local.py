@@ -296,10 +296,14 @@ class Diagnostics:
     pool_size: int
     guidance: str
     confidence_calibrated: bool = True
+    raw_confidence: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "confidence": round(self.confidence, 4) if self.confidence is not None else None,
+            "raw_confidence": (
+                round(self.raw_confidence, 4) if self.raw_confidence is not None else None
+            ),
             "confidence_band": self.confidence_band,
             "confidence_calibrated": self.confidence_calibrated,
             "top1_top2_margin": round(self.top1_top2_margin, 4),
@@ -628,10 +632,11 @@ def _build_import_graph(
                 by_module[".".join(parts[-2:])].append(f)
     imports_by: dict[str, tuple[str, ...]] = {}
     imported_by_sets: dict[str, set[str]] = defaultdict(set)
-    # Link C/C++ header <-> implementation siblings by normalized stem (e.g. include/fmt/format.h <-> src/format.cc)
+    # Link C/C++ header <-> implementation siblings and C# namespace `using` statements.
     _c_hdr_exts = (".h", ".hpp", ".hh", ".hxx")
     _c_src_exts = (".c", ".cc", ".cpp", ".cxx", ".mm")
     c_headers_by_stem: dict[str, list[str]] = defaultdict(list)
+    cs_files_by_ns: dict[str, list[str]] = defaultdict(list)
     for f in files:
         low = f.lower()
         for ext in _c_hdr_exts:
@@ -640,6 +645,16 @@ def _build_import_graph(
                 if stem:
                     c_headers_by_stem[stem].append(f)
                 break
+        if low.endswith(".cs"):
+            dir_parts = (
+                [p for p in f.rsplit("/", 1)[0].split("/") if p and p not in ("src", "lib")]
+                if "/" in f
+                else []
+            )
+            for k in range(len(dir_parts)):
+                ns_key = ".".join(dir_parts[k:]).lower()
+                if ns_key:
+                    cs_files_by_ns[ns_key].append(f)
     for f in files:
         resolved: list[str] = []
         seen: set[str] = set()
@@ -649,6 +664,14 @@ def _build_import_graph(
                     seen.add(target)
                     resolved.append(target)
                     imported_by_sets[target].add(f)
+            if f.lower().endswith(".cs") and "." in spec:
+                spec_low = spec.lower()
+                for cand in (spec_low, spec_low.rsplit(".", 1)[-1]):
+                    for target in cs_files_by_ns.get(cand, ())[:6]:
+                        if target != f and target not in seen:
+                            seen.add(target)
+                            resolved.append(target)
+                            imported_by_sets[target].add(f)
         low = f.lower()
         for ext in _c_src_exts:
             if low.endswith(ext):
@@ -969,15 +992,28 @@ def default_reranker_adapter() -> Path | None:
 
 def _enrich_universal_mentions(m: Mentions, query: str) -> Mentions:
     u_frames, u_paths = universal.extract_universal_mentions(query)
-    if not u_frames and not u_paths:
+    # C# / TypeScript / Java interface-to-concrete expansion: `IMapper` -> also match `Mapper`
+    extra_idents: dict[str, int] = dict(m.idents)
+    extra_code: set[str] = set(m.code_idents)
+    iface_added = False
+    for ident, cnt in list(m.idents.items()):
+        if len(ident) >= 4 and ident[0] == "I" and ident[1].isupper() and ident[2].islower():
+            concrete = ident[1:]
+            if concrete not in extra_idents:
+                extra_idents[concrete] = cnt
+                iface_added = True
+            if ident in m.code_idents and concrete not in extra_code:
+                extra_code.add(concrete)
+                iface_added = True
+    if not u_frames and not u_paths and not iface_added:
         return m
     frame_paths = tuple(dict.fromkeys((*m.frame_paths, *(p for p, _ in u_frames))))
     frame_names = m.frame_names | frozenset(n for _, n in u_frames if n)
     py_paths = tuple(dict.fromkeys((*m.py_paths, *u_paths)))
     last_frame = m.last_frame or (u_frames[-1] if u_frames else None)
     return Mentions(
-        idents=m.idents,
-        code_idents=m.code_idents,
+        idents=Counter(extra_idents),
+        code_idents=frozenset(extra_code),
         dotted=m.dotted,
         frame_names=frame_names,
         frame_paths=frame_paths,
@@ -1657,16 +1693,21 @@ class LocalEngine:
                             scores[pos] += b
             order = np.argsort(-scores, kind="stable")
             ce = self._get_reranker()
+            ce_by_pos: dict[int, float] = {}
             if ce is not None and len(order) >= 2:
                 head_n = min(self.rerank_depth, len(order))
+                head_positions = [int(p) for p in order[:head_n]]
                 docs = [
-                    _unit_text(view.units[int(rows[p])].qualname, view.units[int(rows[p])].text)
-                    for p in order[:head_n]
+                    f"{view.units[int(rows[p])].path}::{view.units[int(rows[p])].qualname}\n"
+                    f"{view.units[int(rows[p])].text}"
+                    for p in head_positions
                 ]
                 ce_scores = ce.score(query, docs)
+                for p, cs in zip(head_positions, ce_scores, strict=True):
+                    ce_by_pos[p] = float(cs)
                 top_langs = [
                     universal.detect_language(view.units[int(rows[p])].path, allow_tier3=True)
-                    for p in order[:head_n]
+                    for p in head_positions
                 ]
                 py_share = sum(1 for lg in top_langs if lg == multi.PYTHON) / max(1, len(top_langs))
                 weight = 1.0 if py_share > 0.5 else 2.0
@@ -1713,6 +1754,7 @@ class LocalEngine:
         else:
             stage_name = "bm25"
             stage = None
+            ce_by_pos = {}
             rows = top_k(lex, max(top_k_results, 50))
             scores = lex[rows].astype(np.float64)
             order = np.arange(len(rows))
@@ -1759,20 +1801,59 @@ class LocalEngine:
                 view, lex, title_lex, code_lex, sem, title_sem, mentions, rows, X, scores
             )
             fscores = predict_many(self._ranker["file"], XF)
-            forder = np.argsort(-fscores, kind="stable")[:top_k_results]
             funcs_by_file: dict[str, list[str]] = {}
             for pos in order:
                 u = view.units[int(rows[pos])]
                 funcs_by_file.setdefault(u.path, []).append(u.qualname)
-            for fp in forder:
-                fpath = view.files[int(frows[fp])]
-                file_hits.append(
-                    FileHit(
-                        path=fpath,
-                        score=float(fscores[fp]),
-                        functions=tuple(funcs_by_file.get(fpath, [])[:4]),
+            if ce_by_pos:
+                # Propagate Stage-3 Cross-Encoder reranking into file rankings (mirrors web rerankFiles).
+                base_file_score: dict[str, float] = {
+                    view.files[int(frows[i])]: float(fscores[i]) for i in range(len(frows))
+                }
+                ce_file_best: dict[str, float] = {}
+                for rank_i, pos in enumerate(order[: min(len(order), max(top_k_results * 3, 30))]):
+                    p_int = int(pos)
+                    if p_int in ce_by_pos:
+                        fpath = view.units[int(rows[p_int])].path
+                        # Combine CE logit with reranked position bonus
+                        val = ce_by_pos[p_int] - 0.15 * math.log1p(rank_i + 1)
+                        if fpath not in ce_file_best or val > ce_file_best[fpath]:
+                            ce_file_best[fpath] = val
+                all_fpaths = list(dict.fromkeys([*ce_file_best.keys(), *base_file_score.keys()]))
+                if all_fpaths:
+                    b_vals = np.array(
+                        [base_file_score.get(p, -5.0) for p in all_fpaths], dtype=np.float64
                     )
-                )
+                    c_vals = np.array(
+                        [ce_file_best.get(p, -5.0) for p in all_fpaths], dtype=np.float64
+                    )
+                    b_std = float(b_vals.std()) or 1.0
+                    c_std = float(c_vals.std()) or 1.0
+                    comb = 0.35 * ((b_vals - b_vals.mean()) / b_std) + 0.65 * (
+                        (c_vals - c_vals.mean()) / c_std
+                    )
+                    ranked_f = sorted(
+                        zip(all_fpaths, comb.tolist(), strict=True), key=lambda kv: -kv[1]
+                    )[:top_k_results]
+                    for fpath, fsc in ranked_f:
+                        file_hits.append(
+                            FileHit(
+                                path=fpath,
+                                score=float(fsc),
+                                functions=tuple(funcs_by_file.get(fpath, [])[:4]),
+                            )
+                        )
+            else:
+                forder = np.argsort(-fscores, kind="stable")[:top_k_results]
+                for fp in forder:
+                    fpath = view.files[int(frows[fp])]
+                    file_hits.append(
+                        FileHit(
+                            path=fpath,
+                            score=float(fscores[fp]),
+                            functions=tuple(funcs_by_file.get(fpath, [])[:4]),
+                        )
+                    )
         else:
             seen_files: dict[str, list[str]] = {}
             file_scores: dict[str, float] = {}
@@ -1785,6 +1866,7 @@ class LocalEngine:
                 )
 
         conf_prob: float | None = None
+        raw_conf_prob: float | None = None
         if (
             self._confidence is not None
             and use_semantic_stage
@@ -1792,7 +1874,8 @@ class LocalEngine:
             and len(query.strip()) >= MIN_CHARS
         ):
             cfeat = confidence_features(scores, X[:, : len(FEATURES)], len(query))
-            conf_prob = float(predict_confidence(self._confidence, cfeat)[0])
+            raw_conf_prob = float(predict_confidence(self._confidence, cfeat)[0])
+            conf_prob = raw_conf_prob
         band = _confidence_band(conf_prob, self._confidence)
 
         margin = float(scores[order[0]] - scores[order[1]]) if len(order) >= 2 else 0.0
@@ -1842,6 +1925,7 @@ class LocalEngine:
             pool_size=len(rows),
             guidance=guidance,
             confidence_calibrated=calibrated,
+            raw_confidence=raw_conf_prob,
         )
         all_repo_paths = self._cached_repo_files(self._languages(), scope)
         top_paths = list(dict.fromkeys(h.path for h in hits[:3]))
