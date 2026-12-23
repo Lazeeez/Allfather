@@ -24,7 +24,7 @@ uv run allfather doctor --path .
 cd web && npm ci && cd ..
 ```
 
-New to the codebase? Read the [5-Minute Getting Started Guide](docs/getting-started.md) and the full [Documentation Hub](docs/README.md).
+New to the codebase? Read the [5-Minute Getting Started Guide](docs/getting-started.md) and the full [documentation](docs/README.md).
 
 ---
 
@@ -37,7 +37,7 @@ uv run pytest tests/test_competitive_upgrades.py -q
 # Full check suite (matches GitHub Actions CI)
 make test                  # full Python test suite
 make lint                  # ruff check + format check
-make check-readme          # verifies every benchmark number in README.md against results/
+make check-readme          # checks the benchmark numbers in README.md and docs/ against results/
 make web-check             # TypeScript typecheck, unit tests, and production web build
 cd web && npm run e2e      # end-to-end Playwright suite (after npm run build)
 ```

@@ -47,7 +47,7 @@ def test_missing_markers_fail_loudly():
         live_readme.replace_block("no markers", SUMMARY)
 
 
-def test_committed_readme_matches_the_committed_summary():
+def test_committed_page_matches_the_committed_summary():
     summary = json.loads(live_readme.SUMMARY.read_text(encoding="utf-8"))
-    text = live_readme.README.read_text(encoding="utf-8")
+    text = live_readme.PAGE.read_text(encoding="utf-8")
     assert live_readme.replace_block(text, summary) == text

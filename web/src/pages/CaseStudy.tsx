@@ -42,7 +42,7 @@ const SAFEGUARDS = [
   "I train nothing on a test set, and I log every test-set evaluation with what I decided from it. I have evaluated on SWE-bench Lite 92 times and took one decision on it, rejecting a distilled reranker, so it is a development benchmark here, not a clean test.",
   "A recorded holdout of recent bugs from 189 projects that I excluded from every dataset I trained, tuned or tested on. I scored it once per level on 2026-10-20, after freezing the pipeline, hashing every model and declaring every metric.",
   "Every result file keeps hashes of its exact inputs, models and code, so any number can be re-derived and checked later.",
-  "Every number in the README is checked against its result file in CI, and result files from the evaluation harness record the commit, data and models behind them.",
+  "Every number in the README and the results guides is checked against its result file in CI, and result files from the evaluation harness record the commit, data and models behind them.",
   "I keep a decision record for every major choice, negative results included, and wrote the later ones before their tests.",
   "Unit, browser (Chromium, Firefox, WebKit) and Python/TypeScript parity tests run in CI.",
 ];

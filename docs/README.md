@@ -1,66 +1,46 @@
-# Allfather Documentation Hub
+# Allfather documentation
 
-Welcome! Every guide, runbook, benchmark table, and architecture decision record in this repository is indexed below by what you want to do.
+New here? Start with [getting started](getting-started.md). It takes about five minutes.
 
----
-
-## New to Allfather? Pick Your Path
-
-| I want to... | Start here |
-|---|---|
-| **Try Allfather in 5 minutes (beginner walkthrough + examples)** | [**Getting Started Guide**](getting-started.md) |
-| **Look up every CLI flag, query filter, daemon endpoint, or MCP tool** | [**Local CLI, Daemon & 10-Tool MCP Reference**](local-cli-and-mcp.md) |
-| **Use Allfather inside VS Code, Cursor, or Neovim** | [**VS Code / Cursor**](../extensions/vscode/README.md) · [**Neovim**](../contrib/nvim/README.md) |
-| **See verified accuracy numbers & how Allfather compares to agents/SweRank** | [**README.md**](../README.md) · [**Comparison**](comparison.md) · [**Results Catalog**](../results/README.md) |
-| **Self-host `allfather.dev` (Cloudflare Worker + Modal GPU reranker)** | [**Deployment Guide**](deploy.md) |
-| **Run large GPU/CPU experiments on PACE** | [**PACE Runbook**](../cluster/RUNBOOK.md) · [**Active Research Suite**](../cluster/research/README.md) |
-| **Contribute code or run CI checks locally** | [**CONTRIBUTING.md**](../CONTRIBUTING.md) |
-
----
-
-## 1. User Guides & Integrations
+## Use Allfather
 
 | Guide | What it covers |
 |---|---|
-| [Getting Started (5-Minute Guide)](getting-started.md) | Beginner-friendly install, 6 everyday copy-paste recipes with sample outputs, optional extras chooser, and FAQ |
-| [Local CLI, Multi-Repo Daemon, Epzero ANN & 10-Tool MCP Guide](local-cli-and-mcp.md) | Full reference for `init`, `doctor`, `locate`, `query`, `refs`, `cochange`, `impact`, `inspect`, `probe`, `serve`, `benchmark-repo`, all 10 MCP tools, Epzero HNSW, trigram search, and ONNX INT8 export |
-| [VS Code & Cursor Extension](../extensions/vscode/README.md) | Step-by-step setup, Command Palette commands, settings, and MCP auto-registration |
-| [Chrome & Firefox Browser Extension](../extensions/browser/README.md) | Manifest V3 extension adding a 1-click "Find culprit (Allfather) ↗" button to every GitHub Issue, PR, and repository |
-| [Neovim Plugin](../contrib/nvim/README.md) | `lazy.nvim` & `init.lua` setup, Telescope/Quickfix support, and keymap examples |
-| [Homebrew Formula](../Formula/allfather.rb) | Ready-to-use Homebrew formula pinned to PyPI `allfather 0.2.0` |
-| [README.md](../README.md) | Project overview, 30-second quickstart, verified headline benchmarks, GitHub Action setup, and repository layout |
-| [Deployment Guide](deploy.md) | Deploying `allfather.dev` on Cloudflare Workers (relay + API + static bundle + localhost daemon bridge) and the Modal GPU reranker |
+| [Getting started](getting-started.md) | Installing, six everyday recipes with sample output, and common questions |
+| [CLI and MCP reference](local-cli-and-mcp.md) | Every command, query filter, daemon endpoint and MCP tool, and the optional extras |
+| [VS Code and Cursor](../extensions/vscode/README.md) | The editor extension |
+| [Neovim](../contrib/nvim/README.md) | The plugin, with Telescope and quickfix support |
+| [Chrome and Firefox](../extensions/browser/README.md) | A "Find culprit" button on GitHub issues, pull requests and repositories |
+| [GitHub Action](../README.md#github-action) | Comments on new issues and pull requests |
 
----
-
-## 2. Benchmarks, Cost & Evaluation
+## Understand the results
 
 | Document | What it covers |
 |---|---|
-| [Results Directory Index](../results/README.md) | Complete catalog of committed JSON result files checked by `scripts/check_readme.py` |
-| [Comparison with Published Systems](comparison.md) | Head-to-head tables against LocAgent, CoSIL, OpenHands, and SweRank under their own protocols |
-| [Cost & Latency Breakdown](cost.md) | Per-stage timings and dollar-per-issue analysis on laptop GPU (RTX 4050) vs cluster GPU (L40S) |
-| [Error Analysis](error-analysis.md) | Categorized failure modes on the 250-issue validation split |
-| [Escalation Novelty Search](novelty-escalation.md) | Literature check on confidence-based selective escalation |
-| [Repository Audit (2026-10)](audit-2026-10.md) | Pre-publication audit of provenance, test-set hygiene, and reproducibility |
-| [Dataset & Model Licenses](../data/LICENSES.md) | Upstream licenses for datasets and pretrained models |
+| [Benchmarks](benchmarks.md) | Every result, with intervals and significance tests |
+| [Methodology](methodology.md) | How the answer keys and tests are built, and how to rerun them |
+| [Comparison with published systems](comparison.md) | LocAgent, CoSIL, OpenHands and SweRank under their own protocols |
+| [Cost and latency](cost.md) | Time and dollars per issue, stage by stage |
+| [Error analysis](error-analysis.md) | What goes wrong on the 250-issue validation split |
+| [Result files](../results/README.md) | The committed files behind the numbers |
+| [Dataset and model licences](../data/LICENSES.md) | What you may and may not use commercially |
 
----
-
-## 3. PACE Cluster & Research Operations
+## Work on the project
 
 | Document | What it covers |
 |---|---|
-| [PACE Storage & Job Rules](../cluster/AGENTS.md) | Mandatory node-local `$TMPDIR` rules, 300 GB scratch quota policy, and bounded return artifacts |
-| [PACE Cluster Runbook](../cluster/RUNBOOK.md) | Step-by-step setup (`site.env`, `preflight.sh`, `setup.sh`, `stage_models.sh`) and job submission |
-| [PACE Research Jobs Guide](../cluster/research/README.md) | Active parallel GPU/CPU research jobs (`submit_all.sh`, Tier-2 GPU rerank, universal LoRA training, listwise vLLM, anchoring study) + historical audit logs |
-| [Study Runbook](study-runbook.md) | End-to-end reproduction instructions for the fresh-2026 study |
+| [Contributing](../CONTRIBUTING.md) | Local setup, checks and the rules for test sets |
+| [Architecture](architecture.md) | Design, language support, speed and code layout |
+| [Roadmap](roadmap.md) | What is done and what comes next |
+| [Deployment](deploy.md) | Hosting the website and the GPU reranker |
+| [Study runbook](study-runbook.md) | Reproducing the fresh-2026 study |
+| [PACE cluster](../cluster/RUNBOOK.md) | Running large experiments, with the [storage rules](../cluster/AGENTS.md) and [research jobs](../cluster/research/README.md) |
+| [October 2026 audit](audit-2026-10.md) | A check of provenance and test hygiene before publication |
+| [Novelty search](novelty-escalation.md) | Earlier work on escalating hard cases |
 
----
+## Decision records
 
-## 4. Architecture Decision Records (ADRs)
-
-Every major design choice—including negative results that were tested and rejected—is documented in [`docs/decisions/`](decisions/):
+Each major choice has a record in [`decisions/`](decisions/), including ideas that were tested and rejected.
 
 ### Core Retrieval, Indexing & Ranking
 - [0001 — Evaluation harness first](decisions/0001-eval-first.md)
@@ -106,9 +86,7 @@ Every major design choice—including negative results that were tested and reje
 - [0035 — Long Code Arena evaluation](decisions/0035-long-code-arena.md)
 - [0037 — Research corrections & inventory scoring](decisions/0037-research-corrections.md)
 
----
-
-## 5. Research Studies, Diagnostic Workflow & Paper Draft
+## Research notes
 
 ### Active Research & Paper
 - [Research Status](research-status.md) · [Research Direction](research-direction.md) · [Project Plan](../PLAN.md)
@@ -122,9 +100,3 @@ Every major design choice—including negative results that were tested and reje
 - **2026-11-14:** [Development Results](research-development-results-2026-11-14.md) · [Evidence](research-evidence-2026-11-14.md) · [Fit Evidence](research-fit-evidence-2026-11-14.md) · [Text-View Results](research-text-view-results-2026-11-14.md)
 - **2026-11-15:** [Text-View Validation](research-text-view-validation-2026-11-15.md) · [Coverage Probe](research-coverage-probe-2026-11-15.md) · [Accounting & Mining](research-accounting-and-mining-2026-11-15.md) · [Task Audit v1](research-task-audit-v1.md) · [Task Audit Progress](research-task-audit-progress-2026-11-15.md) · [Task Audit Results](research-task-audit-results-2026-11-15.md) · [Broader Audit v1](research-broader-audit-v1.md) · [Broader Audit Prep](research-broader-audit-preparation-2026-11-15.md)
 - **Protocols & Audits:** [Development Replay](development-replay.md) · [Execution Manifests](research-execution-manifests.md) · [Review Handoff](research-review-handoff.md) · [SweRank Membership Protocol](research-swerank-membership.md) · [SweRank Membership 7056950](research-swerank-membership-results-7056950.md)
-
----
-
-## 6. Contributing
-
-See [CONTRIBUTING.md](../CONTRIBUTING.md) for beginner-friendly local setup, CI checks (`make test`, `make lint`, `make check-readme`, `make web-check`), and non-negotiable scientific hygiene rules.

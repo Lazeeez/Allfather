@@ -14,6 +14,8 @@ from allfather.eval.metrics import metric_values, paired_bootstrap, score  # noq
 
 RESULTS = ROOT / "results"
 README = ROOT / "README.md"
+# The README is a short front page. The full tables live in these guides.
+GUIDES = [ROOT / "docs" / f"{name}.md" for name in ("benchmarks", "methodology", "architecture")]
 LITE = ROOT / "web" / "public" / "data" / "lite.json"
 GOLD_LITE = ROOT / "data" / "gold" / "swebench_lite_test.jsonl"
 
@@ -501,7 +503,17 @@ def check_fresh(rows: list[list[str]], report: Report) -> None:
                     )
 
 
-def check_live(text: str, report: Report) -> None:
+def check_front_page(front: str, guides: str, report: Report) -> None:
+    """Every percentage on the README must also be in a guide, where it is checked."""
+    checked = set(re.findall(r"\d+\.\d%", guides))
+    for shown in re.findall(r"\d+\.\d%", front):
+        report.checked += 1
+        if shown not in checked:
+            report.mismatches.append(f"front page: {shown} is not in any guide")
+
+
+def check_live(report: Report) -> None:
+    text = live_readme.PAGE.read_text(encoding="utf-8")
     summary = json.loads(live_readme.SUMMARY.read_text(encoding="utf-8"))
     report.checked += 1
     if live_readme.replace_block(text, summary) != text:
@@ -510,7 +522,7 @@ def check_live(text: str, report: Report) -> None:
 
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
-    text = README.read_text(encoding="utf-8")
+    text = "\n".join(page.read_text(encoding="utf-8") for page in GUIDES)
     found = tables(text)
     report = Report()
     check_headline(found["On SWE-bench Lite"], report)
@@ -519,20 +531,15 @@ def main() -> int:
     check_browser(found["In the browser, on projects it never saw"], report)
     check_languages(found["In the browser, in other languages"], report)
     check_retrievers(found["Every retriever"], report)
-    steps_heading = next(
-        (heading for heading in found if heading.startswith("What each step bought (")),
-        None,
-    )
-    if steps_heading is None:
-        raise KeyError("What each step bought (...)")
-    check_steps(found[steps_heading], report)
+    check_steps(found["What each step bought"], report)
     check_per_repo(found["Evaluation methodology"], report)
     check_performance(found["Performance"], text, report)
     check_dense_costs(text, report)
     check_comparison(found["Next to published systems"], report)
     check_cost(text, report)
     check_prose(text, report)
-    check_live(text, report)
+    check_live(report)
+    check_front_page(README.read_text(encoding="utf-8"), text, report)
     for line in report.mismatches:
         print("MISMATCH", line)
     print(f"{report.checked} README numbers checked, {len(report.mismatches)} mismatches")
