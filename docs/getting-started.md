@@ -181,7 +181,7 @@ Allfather works out of the box with zero extras. Add extras only when you want e
 | Large monorepo (10k–500k+ functions) | `pip install "allfather[epzero]"` | [Epzero](https://epzero.dev) C++20 SIMD HNSW vector search (< 2 ms semantic lookup) |
 | Working in **C/C++, C#, Ruby, or PHP** | `pip install "allfather[languages]"` | Upgrades those 4 languages to full native Tree-sitter AST parsing |
 | Stronger local semantic search on CPU (no PyTorch) | `pip install "allfather[onnx]"` | INT8 ONNX Runtime dense embeddings |
-| You have a CUDA GPU for maximum accuracy | `pip install "allfather[dense]"` | Full PyTorch `jina-code-embeddings-0.5b` + Qwen3-Reranker cascade |
+| You have a CUDA GPU for maximum accuracy | `pip install "allfather[dense]"` | Full PyTorch `jina-code-embeddings-0.5b` + Qwen3-Reranker cascade. The embedding model is CC-BY-NC-4.0: non-commercial use only |
 
 You can combine extras freely:
 ```bash

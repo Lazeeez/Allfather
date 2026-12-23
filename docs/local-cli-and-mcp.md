@@ -26,7 +26,7 @@ Add extras only for the features you need (you can combine them, e.g. `pip insta
 | **`epzero`** | `pip install "allfather[epzero]"` | C++20 SIMD HNSW vector ANN backend ([epzero.dev](https://epzero.dev)) for sub-2 ms semantic search on 5k–500k+ function monorepos |
 | **`languages`** | `pip install "allfather[languages]"` | True Tree-sitter C-side AST grammars upgrading Tier-2 **C/C++, C#, Ruby, and PHP** to full AST precision |
 | **`onnx`** | `pip install "allfather[onnx]"` | Lightweight INT8 ONNX dense code embeddings on CPU/DirectML/CoreML with zero PyTorch |
-| **`dense`** | `pip install "allfather[dense]"` | Full PyTorch GPU cascade (`jina-code-embeddings-0.5b` + Qwen3-Reranker LoRA fine-tuning & inference) |
+| **`dense`** | `pip install "allfather[dense]"` | Full PyTorch GPU cascade (`jina-code-embeddings-0.5b` + Qwen3-Reranker LoRA fine-tuning & inference). The embedding model is CC-BY-NC-4.0: non-commercial use only |
 
 ### Verify your environment
 ```bash

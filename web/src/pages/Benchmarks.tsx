@@ -417,18 +417,19 @@ function UniversalTier2() {
     <section class="card frame block">
       <div class="row-between" style={{ gap: "0.75rem", flexWrap: "wrap" }}>
         <div>
-          <p class="kicker">Universal languages (Zero-Shot Tier 2)</p>
+          <p class="kicker">Universal languages (Tier 2)</p>
           <h2>Beyond the big six: C++, C#, Kotlin, PHP &amp; Ruby</h2>
         </div>
         <Seg small label="Tier-2 metric" value={metric} onChange={setMetric} options={[["file", "File hit@10"], ["function", "Function hit@10"]] as const} />
       </div>
       <p class="card-lede">
-        Evaluated on 95 real recent bug-fix commits across five Tier-2 languages using optional <code>allfather[languages]</code> Tree-sitter AST,
+        Evaluated on 95 recent fix commits from ten projects in five Tier-2 languages, none of them used to train the reranker. The queries are the
+        maintainers' commit messages, which describe the fix more directly than a bug report, so expect lower numbers on real reports. The run uses optional <code>allfather[languages]</code> Tree-sitter AST,
         contextual dense retrieval, and our 11-language <code>ce_universal</code> LoRA with scale-free log-rank file blending:
-        <b> 89.5% File Hit@10</b> (<b>90.3%</b> with base Qwen3), <b>0.716 File MRR</b>, <b>83.2% Function Hit@10</b>, <b>0.639 Function MRR</b>,
-        and <b>0.1159 calibration Brier</b>.
+        <b> 89.5% File Hit@10</b>, <b>0.716 File MRR</b>, <b>83.2% Function Hit@10</b> and <b>0.639 Function MRR</b>. With base Qwen3 on 93 of the
+        bugs, File Hit@10 was 90.3% and Function Hit@10 81.7%.
       </p>
-      <Bars label={metric === "file" ? "Tier-2 zero-shot file hit@10 by language" : "Tier-2 zero-shot function hit@10 by language"} format={pct} rows={rows} />
+      <Bars label={metric === "file" ? "Tier-2 file hit@10 by language" : "Tier-2 function hit@10 by language"} format={pct} rows={rows} />
       <p class="note">
         Verified PACE cluster runs archived in <code>results/research/tier2_gpu_7875249_base.json</code> and{" "}
         <code>results/research/tier2_gpu_7877509_univ_ce_blended.json</code>.

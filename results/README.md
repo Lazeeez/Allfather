@@ -41,6 +41,7 @@ Function-level files score 291 of the 300 Lite issues: the 9 whose fix touches o
 | `frozen/report.json` | every metric ADR 0032 declared, with 95% intervals, for those four runs (`scripts/frozen_report.py`) |
 | `fingerprint/mention_parity.json` | the check that the mention parser is unchanged for Python issues since the rankers were trained ([ADR 0032](../docs/decisions/0032-freeze-allfather-fast.md)) |
 | `parity_pinned.json` | the website's TypeScript chunker and BM25 against the Python engine on pinned commits of django, sympy and requests (`scripts/parity_run.py`) |
+| `research/tier2_*.json` (the four rows below) | Queries are fix-commit messages, not bug reports, and each Brier score is measured on the bugs its calibration was fitted to. The later runs were compared on the same bugs, so none is a clean held-out test |
 | `research/tier2_benchmark_7867662.json` | baseline CPU-only Tier-2 empirical benchmark & Platt calibration on 82 mined bugs across C++, C#, Ruby, PHP, and Kotlin (PACE job `7867662`) |
 | `research/tier2_gpu_7875249_base.json` | full-cascade Tier-2 PACE GPU benchmark (`allfather[languages]` AST + `jina-code-embeddings-0.5b` + base `Qwen3-Reranker-0.6B`, n=93): **90.3% File Hit@10**, 81.7% Function Hit@10 |
 | `research/tier2_gpu_7875246_univ_ce.json` | full-cascade Tier-2 PACE GPU benchmark with trained `ce_universal` 11-language LoRA (n=93): **82.8% Function Hit@10**, **0.631 Function MRR**, **46.2% Function All@10**, 0.118 calibration Brier |

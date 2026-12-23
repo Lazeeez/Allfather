@@ -6,6 +6,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import live_readme  # noqa: E402
+
 from allfather.eval.metrics import metric_values, paired_bootstrap, score  # noqa: E402
 
 RESULTS = ROOT / "results"
@@ -497,6 +501,13 @@ def check_fresh(rows: list[list[str]], report: Report) -> None:
                     )
 
 
+def check_live(text: str, report: Report) -> None:
+    summary = json.loads(live_readme.SUMMARY.read_text(encoding="utf-8"))
+    report.checked += 1
+    if live_readme.replace_block(text, summary) != text:
+        report.mismatches.append("live accuracy: run scripts/live_readme.py")
+
+
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")
     text = README.read_text(encoding="utf-8")
@@ -521,6 +532,7 @@ def main() -> int:
     check_comparison(found["Next to published systems"], report)
     check_cost(text, report)
     check_prose(text, report)
+    check_live(text, report)
     for line in report.mismatches:
         print("MISMATCH", line)
     print(f"{report.checked} README numbers checked, {len(report.mismatches)} mismatches")
