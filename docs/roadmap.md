@@ -19,7 +19,7 @@ What is done, what is running and what I would try next. The detailed state of t
 | 14 | A public leaderboard entry: Long Code Arena bug localization, Python and Java | first version scored (F1 0.401), not submitted (ADR 0035) |
 | 15 | A GPU reranker that reads the whole report | tested, not adopted (ADR 0036) |
 | 16 | Local CLI, 10-tool MCP server, Epzero ANN, trigram search, multi-repo daemon & browser bridge, Git co-change & diff impact, VS Code & Neovim plugins | done (ADR 0038) |
-| 8 | Opt-in Stage-4 listwise call-graph cluster reranker (BYOK / Ollama / vLLM) | shipped (`rank/listwise.py`); PACE vLLM paired evaluation running |
+| 8 | Opt-in Stage-4 listwise call-graph cluster reranker (BYOK / Ollama / vLLM) | shipped (`rank/listwise.py`); paired evaluation on the first 400 bugs of the `fresh-full` set with Qwen3-Coder-30B: hit@1 45.0% to 58.0% (+13.0 points, 95% CI 8.3 to 17.8), hit@5 68.5% to 71.8%, MRR 0.548 to 0.641; hit@10 cannot change because it only reorders the top 10 |
 | 5 | Persistent on-disk SQLite + compiled snapshot cache, parallel cold indexing, and native OS file watcher (`watchfiles`) | done (ADR 0038) |
 
 What would move the numbers further, in expected order of impact. Each is developed on training data and measured on a new set of bugs sealed before it runs:
