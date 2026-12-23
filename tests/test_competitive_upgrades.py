@@ -418,6 +418,7 @@ def test_pace_scripts_helpers_and_lf_line_endings() -> None:
         "cluster/research/anchoring_agent.sbatch",
         "cluster/research/tier2_calibration.sbatch",
         "cluster/research/submit_all.sh",
+        "cluster/node_local.sh",
     ):
         raw = (ROOT / rel).read_bytes()
         assert b"\r\n" not in raw, f"{rel} has CRLF line endings; Slurm requires LF"

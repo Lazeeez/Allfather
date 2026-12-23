@@ -19,16 +19,18 @@ fi
 MODEL="${MODEL:-Qwen/Qwen3-Coder-30B-A3B-Instruct}"
 PARSER="${PARSER:-qwen3_coder}"
 OUT_DIR="${OUT_DIR:-$HOME/pace-results/anchoring-${SLURM_JOB_ID:-local}}"
-WORK="${TMPDIR:-/tmp}/allfather-anchoring-${SLURM_JOB_ID:-$$}"
-mkdir -p "$OUT_DIR" "$WORK/out"
+. "$REPO/cluster/node_local.sh"
+node_local_start anchoring
+trap node_local_stop EXIT
 
 export HF_CLI="$(command -v "$REPO/.venv/bin/hf" || command -v "$VLLM_ENV/bin/hf" || command -v hf)"
 . "$REPO/cluster/stage_models.sh"
 nvidia-smi -L
+gpu_check
 stage_models "$MODEL"
 
 PORT=$((22000 + ${SLURM_JOB_ID:-$$} % 10000))
-VLLM_LOG="$OUT_DIR/vllm.log"
+VLLM_LOG="$WORK/vllm.log"
 "$VLLM_ENV/bin/vllm" serve "$MODEL" ${REVISION:+--revision "$REVISION"} \
   --tensor-parallel-size "${GPUS:-1}" --max-model-len "${CONTEXT:-32768}" \
   --gpu-memory-utilization "${GPU_MEM:-0.90}" \
@@ -37,7 +39,8 @@ VLLM_LOG="$OUT_DIR/vllm.log"
 SERVER=$!
 cleanup() {
   kill "$SERVER" 2>/dev/null || true
-  rm -rf "$WORK" "${HF_HOME:-}"
+  node_local_stop
+  rm -rf "${HF_HOME:-}"
 }
 trap cleanup EXIT TERM INT
 
@@ -52,7 +55,7 @@ export OPEN_MODEL_URL="http://127.0.0.1:$PORT"
 cd "$REPO"
 "$REPO/.venv/bin/python" scripts/pace_anchoring_eval.py \
   --gold "${GOLD:-$REPO/data/fresh-full/gold.jsonl}" \
-  --out "$OUT_DIR" \
+  --out "$LOCAL_OUT" \
   --work-dir "$WORK" \
   --model "$MODEL" \
   --limit "${LIMIT:-60}"

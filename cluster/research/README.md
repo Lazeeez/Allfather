@@ -2,7 +2,7 @@
 
 ## Active Parallel Research Suite (2026-12)
 
-All current jobs run strictly inside node-local `$TMPDIR` (zero large writes to shared scratch), stage Hugging Face models via `cluster/stage_models.sh`, and copy only bounded JSON/JSONL artifacts to `$HOME/pace-results/`.
+All current jobs run strictly inside node-local `$TMPDIR` (zero large writes to shared scratch), stage Hugging Face models via `cluster/stage_models.sh`, and copy only bounded JSON/JSONL artifacts to `$HOME/pace-results/`. The two vLLM jobs use `cluster/node_local.sh` for this: caches, logs and results stay on the node, and the results are copied out every two minutes. Submit again with the same `OUT_DIR` to continue a run.
 
 ### Quick Launch (PACE-ICE `coc` / `coc-ice`)
 
