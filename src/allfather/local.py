@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import hashlib
+import heapq
 import io
 import json
 import math
@@ -24,6 +25,7 @@ import time
 import zipfile
 import zlib
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -2567,7 +2569,29 @@ class LocalEngine:
         for u in view.units:
             units_by_file[u.path].append(u)
 
-        matches: list[dict[str, Any]] = []
+        # Count all hits, but only read source files and find enclosing units for
+        # the requested page. nsmallest keeps input order for tied references.
+        total = 0
+        kind_rank = {"definition": 0, "call": 1, "reference": 2}
+
+        def candidates() -> Iterator[tuple[str, int, str]]:
+            nonlocal total
+            for rel, refs in view.refs_by_file.items():
+                definitions = {
+                    u.start_line
+                    for u in units_by_file.get(rel, [])
+                    if u.qualname.rsplit(".", 1)[-1] == target_name
+                }
+                for name, line, kind in refs:
+                    if name == target_name:
+                        total += 1
+                        yield rel, line, "definition" if line in definitions else kind
+
+        selected = heapq.nsmallest(
+            max(1, limit),
+            candidates(),
+            key=lambda m: (m[0] != target_path, kind_rank.get(m[2], 3), m[0], m[1]),
+        )
         file_lines_cache: dict[str, list[str]] = {}
 
         def _line_text(rel: str, ln: int) -> str:
@@ -2582,46 +2606,22 @@ class LocalEngine:
                 file_lines_cache[rel] = lines
             return lines[ln - 1].strip()[:180] if 1 <= ln <= len(lines) else ""
 
-        for rel, refs in view.refs_by_file.items():
-            file_units = units_by_file.get(rel, [])
-            for name, line, kind in refs:
-                if name != target_name:
-                    continue
-                enclosing = f"{rel}::<module>"
-                ref_kind = kind
-                best_span = 10**9
-                for u in file_units:
-                    if u.start_line <= line <= u.end_line:
-                        span = u.end_line - u.start_line
-                        if span < best_span:
-                            best_span = span
-                            enclosing = u.id
-                        if line == u.start_line and u.qualname.rsplit(".", 1)[-1] == target_name:
-                            ref_kind = "definition"
-                matches.append(
-                    {
-                        "path": rel,
-                        "line": line,
-                        "kind": ref_kind,
-                        "enclosing": enclosing,
-                        "snippet": _line_text(rel, line),
-                        "same_file": target_path == rel if target_path else False,
-                    }
-                )
-
-        kind_rank = {"definition": 0, "call": 1, "reference": 2}
-        matches.sort(
-            key=lambda m: (
-                0 if m["same_file"] else 1,
-                kind_rank.get(m["kind"], 3),
-                m["path"],
-                m["line"],
+        trimmed = []
+        for rel, line, kind in selected:
+            enclosing = min(
+                (u for u in units_by_file.get(rel, []) if u.start_line <= line <= u.end_line),
+                key=lambda u: u.end_line - u.start_line,
+                default=None,
             )
-        )
-        total = len(matches)
-        trimmed = [
-            {k: v for k, v in m.items() if k != "same_file"} for m in matches[: max(1, limit)]
-        ]
+            trimmed.append(
+                {
+                    "path": rel,
+                    "line": line,
+                    "kind": kind,
+                    "enclosing": enclosing.id if enclosing else f"{rel}::<module>",
+                    "snippet": _line_text(rel, line),
+                }
+            )
         return {
             "symbol": symbol,
             "target_name": target_name,

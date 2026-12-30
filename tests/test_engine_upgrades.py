@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -181,6 +182,32 @@ def test_confidence_entropy_no_nan_on_extreme_spread():
     X = np.zeros((3, 33), dtype=np.float32)
     feats = confidence_features(scores, X, chars=120)
     assert np.isfinite(feats).all()
+
+
+def test_reference_limit_defers_snippet_reads(tmp_path: Path, monkeypatch):
+    (tmp_path / "z.py").write_text("def run():\n    run()\n")
+    unit = SimpleNamespace(path="z.py", start_line=1, end_line=2, qualname="run", id="z.py::run")
+    view = SimpleNamespace(
+        units=[unit],
+        refs_by_file={
+            "a.py": [("run", i, "call") for i in range(1, 501)],
+            "z.py": [("run", 2, "call"), ("run", 1, "reference")],
+        },
+    )
+    engine = SimpleNamespace(root=tmp_path, sync=lambda **kwargs: (view, 0))
+    reads = []
+    read_text = Path.read_text
+
+    def record(path, **kwargs):
+        reads.append(path.name)
+        return read_text(path, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", record)
+    result = LocalEngine.find_references(engine, "z.py::run", limit=2)
+    assert result["total"] == 502 and result["truncated"]
+    assert [r["kind"] for r in result["references"]] == ["definition", "call"]
+    assert result["references"][1]["enclosing"] == "z.py::run"
+    assert reads == ["z.py"]
 
 
 def test_dual_mode_search_references_cochange_and_diff_impact(tmp_path: Path):
