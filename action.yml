@@ -44,4 +44,5 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
-      run: uv run --project "$GITHUB_ACTION_PATH" python "$GITHUB_ACTION_PATH/scripts/allfather_action.py" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --base-ref "$BASE_SHA" --sha "$GITHUB_SHA" --workspace "$GITHUB_WORKSPACE"
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      run: uv run --project "$GITHUB_ACTION_PATH" python "$GITHUB_ACTION_PATH/scripts/allfather_action.py" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --base-ref "$BASE_SHA" --sha "${HEAD_SHA:-$GITHUB_SHA}" --workspace "$GITHUB_WORKSPACE"

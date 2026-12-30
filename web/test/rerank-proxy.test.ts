@@ -70,10 +70,18 @@ describe("GPU reranker proxy", () => {
     expect((await warmUp({ ...ENV, RERANK_URL: undefined })).status).toBe(501);
   });
 
-  it("rate-limits each address", async () => {
+  it("rate-limits each address and rejects oversized Content-Length before reading body", async () => {
     const calls = upstream();
     const LIMITER = { limit: async () => ({ success: false }) };
     expect((await worker.fetch(post(ok), { ...ENV, LIMITER })).status).toBe(429);
+    const big = new Request(`${SITE}/rerank`, {
+      method: "POST",
+      headers: { Origin: SITE, "content-length": "2000000" },
+      body: "tiny",
+    });
+    const tooLarge = await worker.fetch(big, ENV);
+    expect(tooLarge.status).toBe(413);
+    expect(tooLarge.headers.get("Access-Control-Allow-Origin")).toBe(SITE);
     expect(calls).toHaveLength(0);
   });
 });

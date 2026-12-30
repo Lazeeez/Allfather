@@ -66,6 +66,22 @@ describe("archive relay", () => {
     const headers = { Origin: SITE };
     expect((await relay.fetch(new Request("https://relay.example/psf", { headers }), ENV)).status).toBe(400);
     expect((await relay.fetch(new Request("https://relay.example/psf/requests/HEAD", { method: "POST", headers }), ENV)).status).toBe(405);
+    expect((await relay.fetch(new Request("https://relay.example/psf/requests/main/..%2fsecret", { headers }), ENV)).status).toBe(400);
+    expect((await relay.fetch(new Request("https://relay.example/psf/requests/a/%2e%2e%2fb", { headers }), ENV)).status).toBe(400);
+    expect((await relay.fetch(new Request("https://relay.example/./requests/HEAD", { headers }), ENV)).status).toBe(400);
+    expect((await relay.fetch(new Request("https://relay.example/psf/../HEAD", { headers }), ENV)).status).toBe(400);
+    expect((await relay.fetch(new Request("https://relay.example/psf/requests/a/..%2f../b", { headers }), ENV)).status).toBe(400);
+    expect((await relay.fetch({ url: "https://relay.example/psf/requests/a/../b", method: "GET", headers: new Headers(headers) } as Request, ENV)).status).toBe(400);
+    expect(calls).toEqual([]);
+  });
+
+  it("rate-limits archive relay requests and handles CORS preflight", async () => {
+    const calls = upstream();
+    const limited = { ...ENV, LIMITER: { limit: async () => ({ success: false }) } } as unknown as Record<string, string>;
+    expect((await relay.fetch(new Request("https://relay.example/psf/requests/HEAD", { headers: { Origin: SITE } }), limited)).status).toBe(429);
+    const pre = await relay.fetch(new Request("https://relay.example/rerank", { method: "OPTIONS", headers: { Origin: SITE } }), ENV);
+    expect(pre.status).toBe(204);
+    expect(pre.headers.get("Access-Control-Allow-Origin")).toBe(SITE);
     expect(calls).toEqual([]);
   });
 });

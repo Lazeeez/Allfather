@@ -25,11 +25,15 @@ describe("GitHub proxy", () => {
     const calls = upstream();
     expect((await worker.fetch(get("/repos/psf/requests/issues/6643"), ENV)).status).toBe(200);
     expect((await worker.fetch(get("/repos/psf/requests/issues?state=open&per_page=30&sort=comments&labels=bug"), ENV)).status).toBe(200);
+    expect((await worker.fetch(get("/repos/psf/requests/pulls/42"), ENV)).status).toBe(200);
+    expect((await worker.fetch(get("/repos/psf/requests/pulls/42/files?per_page=100&page=1"), ENV)).status).toBe(200);
     expect((await worker.fetch(get("/repos/psf/requests/commits?path=src%2Frequests%2Fapi.py&per_page=1"), ENV)).status).toBe(200);
     expect((await worker.fetch(get("/repos/psf/requests/git/trees/HEAD?recursive=1"), ENV)).status).toBe(200);
     expect(calls.map((c) => c.url)).toEqual([
       "https://api.github.com/repos/psf/requests/issues/6643",
       "https://api.github.com/repos/psf/requests/issues?labels=bug&per_page=30&sort=comments&state=open",
+      "https://api.github.com/repos/psf/requests/pulls/42",
+      "https://api.github.com/repos/psf/requests/pulls/42/files?page=1&per_page=100",
       "https://api.github.com/repos/psf/requests/commits?path=src%2Frequests%2Fapi.py&per_page=1",
       "https://api.github.com/repos/psf/requests/git/trees/HEAD?recursive=1",
     ]);
@@ -46,10 +50,21 @@ describe("GitHub proxy", () => {
   it("refuses anything outside the allowed shapes", async () => {
     const calls = upstream();
     for (const path of ["/user", "/repos/psf/requests", "/repos/psf/requests/issues/1/comments", "/repos/psf/requests/issues/abc",
-      "/repos/psf/requests/issues/1?access_token=x", "/repos/psf/requests/commits?path=a&author=me", "/search/issues?q=x"]) {
+      "/repos/psf/requests/issues/1?access_token=x", "/repos/psf/requests/commits?path=a&author=me", "/search/issues?q=x",
+      "/repos/psf/requests/git/trees/..%2f..", "/repos/psf/requests/git/trees/..", "/repos/psf/../issues/1", "/repos/./requests/pulls/1"]) {
       expect((await worker.fetch(get(path), ENV)).status).toBe(404);
     }
     expect(calls).toEqual([]);
+  });
+
+  it("handles CORS preflight and attaches CORS headers on /gh responses", async () => {
+    upstream();
+    const pre = await worker.fetch(new Request(`${SITE}/gh/repos/psf/requests/pulls/42`, { method: "OPTIONS", headers: { Origin: SITE } }), ENV);
+    expect(pre.status).toBe(204);
+    expect(pre.headers.get("Access-Control-Allow-Origin")).toBe(SITE);
+    const res = await worker.fetch(get("/repos/psf/requests/pulls/42", { Origin: SITE }), ENV);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe(SITE);
   });
 
   it("says it is not configured until a token exists, so the site asks GitHub directly", async () => {

@@ -10,9 +10,11 @@ products where brute-force is < 1 ms with 100% recall and zero graph-build overh
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import importlib.util
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -60,8 +62,10 @@ class EpzeroVectorIndex:
         dim: int,
         metric: str = "cosine",
         recall: float = 0.98,
+        backend: Any | None = None,
     ) -> None:
         self._index = index
+        self._backend = backend
         self.size = size
         self.dim = dim
         self.metric = metric
@@ -81,7 +85,7 @@ class EpzeroVectorIndex:
             return None
         arr = np.ascontiguousarray(vectors, dtype=np.float32)
         idx = mod.build(arr, metric=metric, recall=float(recall))
-        return cls(idx, size=int(arr.shape[0]), dim=int(arr.shape[1]), metric=metric, recall=recall)
+        return cls(idx, size=len(arr), dim=arr.shape[1], metric=metric, recall=recall, backend=mod)
 
     @classmethod
     def load(
@@ -98,17 +102,25 @@ class EpzeroVectorIndex:
         if mod is None or not path.is_file():
             return None
         try:
-            idx = mod.load(str(path))
+            idx = mod.Index.load(str(path))
+            if idx.dim != dim or idx.params["metric"] != metric or len(idx) != size:
+                return None
         except Exception:
             return None
-        return cls(idx, size=size, dim=dim, metric=metric, recall=recall)
+        return cls(idx, size=size, dim=dim, metric=metric, recall=recall, backend=mod)
 
     def save(self, path: Path) -> bool:
+        tmp: Path | None = None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._index.save(str(path))
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            self._index.save(str(tmp))
+            os.replace(tmp, path)
             return True
         except Exception:
+            if tmp is not None:
+                with contextlib.suppress(OSError):
+                    tmp.unlink()
             return False
 
     def search(
@@ -145,20 +157,29 @@ class EpzeroVectorIndex:
         if not hasattr(self._index, "add"):
             return False
         arr = np.ascontiguousarray(vectors, dtype=np.float32)
-        self._index.add(vectors=arr, ids=np.asarray(ids, dtype=np.int64))
-        self.size += int(arr.shape[0])
+        labels = np.asarray(ids, dtype=np.int64)
+        if labels.ndim != 1 or np.any(labels < 0):
+            raise ValueError("labels must be non-negative row indices")
+        self._index.add(arr, labels=labels)
+        if labels.size:
+            self.size = max(self.size, int(labels.max()) + 1)
         return True
 
     def delete(self, ids: np.ndarray | list[int]) -> bool:
-        if not hasattr(self._index, "delete"):
+        if not hasattr(self._index, "remove"):
             return False
-        self._index.delete(ids=list(ids))
-        return True
+        removed = False
+        for label in ids:
+            removed = self._index.remove(int(label)) or removed
+        return removed
 
     def maintain(self, *, dry_run: bool = False) -> Any:
-        if not hasattr(self._index, "maintain"):
+        if not hasattr(self._backend, "auto_maintain"):
             return None
-        return self._index.maintain(dry_run=dry_run)
+        report = self._backend.auto_maintain(self._index, dry_run=dry_run)
+        if not dry_run and report.get("index") is not None:
+            self._index = report["index"]
+        return report
 
 
 class EpzeroMultiVectorIndex:
@@ -184,7 +205,8 @@ class EpzeroMultiVectorIndex:
         native = None
         if mod is not None and hasattr(mod, "MultiVectorIndex"):
             try:
-                mv = mod.MultiVectorIndex()
+                dim = next(m.shape[1] for m in views_per_doc if m.ndim == 2 and m.shape[0])
+                mv = mod.MultiVectorIndex(dim, metric="ip")
                 if hasattr(mv, "add"):
                     for doc_id, mat in enumerate(views_per_doc):
                         arr = np.ascontiguousarray(mat, dtype=np.float32)
@@ -201,5 +223,8 @@ class EpzeroMultiVectorIndex:
         out = np.full(len(self._views), -1.0, dtype=np.float32)
         for i, mat in enumerate(self._views):
             if mat.ndim == 2 and mat.shape[0] > 0 and mat.shape[1] == q.shape[0]:
-                out[i] = float((mat @ q).max())
+                if self._native is not None:
+                    out[i] = self._native.score(i, q.reshape(1, -1))
+                else:
+                    out[i] = float((mat @ q).max())
         return out

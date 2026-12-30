@@ -550,6 +550,17 @@ def strip_comments_and_strings(lines: list[str], lang: str) -> list[str]:
             if pct_c and ch == "%":
                 break
             if ch in ('"', "'", "`"):
+                if (
+                    ch == "'"
+                    and lang == "cpp"
+                    and i > 0
+                    and i + 1 < n
+                    and ln[i - 1] in "0123456789abcdefABCDEF"
+                    and nxt in "0123456789abcdefABCDEF"
+                ):
+                    buf.append(ch)
+                    i += 1
+                    continue
                 quote = ch
                 buf.append(ch)
                 i += 1

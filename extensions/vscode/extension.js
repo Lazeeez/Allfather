@@ -22,9 +22,10 @@ function workspaceRoot() {
   return folder.uri.fsPath;
 }
 
-function runAllfatherJson(subArgs, cwd) {
+function runAllfatherJson(subArgs, cwd, positional = []) {
   const { command, argsPrefix } = getConfig();
-  const args = [...argsPrefix, ...subArgs, "--json"];
+  const tail = positional.length ? ["--", ...positional] : [];
+  const args = [...argsPrefix, ...subArgs, "--json", ...tail];
   return new Promise((resolve, reject) => {
     execFile(command, args, { cwd, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
@@ -99,7 +100,7 @@ function activate(context) {
         const extra = rerank ? ["--rerank"] : [];
         const res = await vscode.window.withProgress(
           { location: vscode.ProgressLocation.Notification, title: "Allfather: locating bug…" },
-          () => runAllfatherJson(["locate", query, "--path", root, ...extra], root),
+          () => runAllfatherJson(["locate", "--path", root, ...extra], root, [query]),
         );
         const items = (res.hits || []).map((h, i) => ({
           label: `#${i + 1} ${h.qualname}`,
@@ -124,11 +125,11 @@ function activate(context) {
       });
       if (!query?.trim()) return;
       try {
-        const res = await runAllfatherJson(["query", query, "--path", root], root);
+        const res = await runAllfatherJson(["query", "--path", root], root, [query]);
         const items = (res.hits || []).map((h) => ({
           label: h.qualname,
           description: `${h.path}:${h.start_line}`,
-          detail: (h.reasons || []).join(" · "),
+          detail: h.matches?.[0]?.text || h.preview || "",
           relPath: h.path,
           line: h.start_line,
         }));
@@ -147,7 +148,7 @@ function activate(context) {
       const sym = range ? editor.document.getText(range) : await vscode.window.showInputBox({ prompt: "Symbol name" });
       if (!sym?.trim()) return;
       try {
-        const res = await runAllfatherJson(["refs", sym, "--path", root], root);
+        const res = await runAllfatherJson(["refs", "--path", root], root, [sym]);
         const items = (res.references || []).map((r) => ({
           label: `${r.path}:${r.line}`,
           description: r.kind,

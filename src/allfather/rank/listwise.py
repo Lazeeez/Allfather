@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -115,14 +114,17 @@ def build_listwise_prompt(query: str, candidates: list[dict[str, Any]]) -> str:
 
 def _extract_json_object(raw: str) -> dict[str, Any] | None:
     text = raw.strip()
-    m = re.search(r"\{[\s\S]*\}", text)
-    if not m:
-        return None
-    try:
-        parsed = json.loads(m.group(0))
-        return parsed if isinstance(parsed, dict) else None
-    except json.JSONDecodeError:
-        return None
+    decoder = json.JSONDecoder()
+    pos = text.find("{")
+    while pos != -1:
+        try:
+            parsed, _ = decoder.raw_decode(text, pos)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
+        pos = text.find("{", pos + 1)
+    return None
 
 
 def _call_provider(cfg: ListwiseConfig, prompt: str) -> str:
@@ -165,7 +167,7 @@ def _call_provider(cfg: ListwiseConfig, prompt: str) -> str:
 
     if cfg.provider == "gemini":
         base = (cfg.base_url or "https://generativelanguage.googleapis.com/v1beta").rstrip("/")
-        url = f"{base}/models/{cfg.model}:generateContent?key={cfg.api_key}"
+        url = f"{base}/models/{cfg.model}:generateContent"
         body = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
@@ -173,7 +175,10 @@ def _call_provider(cfg: ListwiseConfig, prompt: str) -> str:
         req = urllib.request.Request(
             url,
             data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": str(cfg.api_key),
+            },
         )
         with urllib.request.urlopen(req, timeout=cfg.timeout) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -209,7 +214,17 @@ def rerank_listwise(
     prompt = build_listwise_prompt(query, head)
     try:
         raw = transport(cfg, prompt) if transport is not None else _call_provider(cfg, prompt)
-    except (OSError, urllib.error.URLError, KeyError, ValueError, TimeoutError):
+    except (
+        OSError,
+        urllib.error.URLError,
+        KeyError,
+        ValueError,
+        TimeoutError,
+        IndexError,
+        TypeError,
+    ):
+        return None
+    if not isinstance(raw, str):
         return None
     parsed = _extract_json_object(raw)
     if parsed is None:
@@ -220,7 +235,7 @@ def rerank_listwise(
     seen: list[int] = []
     if isinstance(raw_order, list):
         for item in raw_order:
-            if isinstance(item, int) and 1 <= item <= n and (item - 1) not in seen:
+            if type(item) is int and 1 <= item <= n and (item - 1) not in seen:
                 seen.append(item - 1)
     for idx in range(n):
         if idx not in seen:
@@ -228,7 +243,7 @@ def rerank_listwise(
     ordered_ids = tuple(head[i]["id"] for i in seen)
 
     rec_raw = parsed.get("recommended_count", min(3, n))
-    rec = int(rec_raw) if isinstance(rec_raw, int) else min(3, n)
+    rec = rec_raw if type(rec_raw) is int else min(3, n)
     rec = max(1, min(rec, n))
 
     hyps: list[dict[str, str]] = []
@@ -239,7 +254,7 @@ def rerank_listwise(
                 continue
             idx_val = item.get("index")
             reason = str(item.get("reason", "")).strip()
-            if isinstance(idx_val, int) and 1 <= idx_val <= n and reason:
+            if type(idx_val) is int and 1 <= idx_val <= n and reason:
                 hyps.append({"id": head[idx_val - 1]["id"], "reason": reason[:240]})
 
     return ListwiseResult(

@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { href, legacyTarget, parsePath, searchHref } from "../src/lib/router.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { href, interceptLinks, legacyTarget, parsePath, searchHref } from "../src/lib/router.ts";
 
 describe("page addresses", () => {
   it("reads a page, its parameter and its query from a path", () => {
@@ -42,8 +42,49 @@ describe("page addresses", () => {
 });
 
 describe("search links", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it("keep the bug report out of the query string", () => {
     expect(searchHref({ repo: "a/b" }, "crash in x()")).toBe("/search?repo=a%2Fb#q=crash+in+x%28%29");
     expect(searchHref({ repo: "a/b" })).toBe("/search?repo=a%2Fb");
+  });
+
+  it("preserves #q= fragments when intercepting internal link clicks", () => {
+    let clickHandler: ((e: MouseEvent) => void) | null = null;
+    const pushed: string[] = [];
+    vi.stubGlobal("location", new URL("https://allfather.dev/"));
+    vi.stubGlobal("history", {
+      pushState: (_s: unknown, _t: string, url: string) => pushed.push(url),
+    });
+    vi.stubGlobal("dispatchEvent", () => true);
+    vi.stubGlobal("document", {
+      addEventListener: (_type: string, fn: (e: MouseEvent) => void) => {
+        clickHandler = fn;
+      },
+      removeEventListener: () => {},
+    });
+    const dispose = interceptLinks();
+    const anchor = {
+      href: "https://allfather.dev/search?repo=psf%2Frequests#q=redirect+auth",
+      target: "",
+      hasAttribute: () => false,
+      getAttribute: () => null,
+    };
+    let prevented = false;
+    clickHandler!({
+      defaultPrevented: false,
+      button: 0,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
+      target: { closest: () => anchor },
+      preventDefault: () => {
+        prevented = true;
+      },
+    } as unknown as MouseEvent);
+    dispose();
+    expect(prevented).toBe(true);
+    expect(pushed).toEqual(["/search?repo=psf%2Frequests#q=redirect+auth"]);
   });
 });

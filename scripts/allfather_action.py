@@ -1,7 +1,9 @@
 import argparse
 import json
 import os
+import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -66,13 +68,19 @@ def rank(
     return ranked[:top], files[:top], len(fn.ids), sure
 
 
+def _md_cell(value: str) -> str:
+    return (
+        str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+    )
+
+
 def rank_workspace(
     workspace: Path, text: str, top: int
 ) -> tuple[list[dict], list[str], int, float | None, str | None]:
     from allfather.local import LocalEngine
 
-    engine = LocalEngine(workspace, assets_dir=RANKER.parent)
-    res = engine.locate(text, top_k_results=top)
+    with LocalEngine(workspace, assets_dir=RANKER.parent) as engine:
+        res = engine.locate(text, top_k_results=top)
     hits = [
         {
             "id": h.id,
@@ -111,15 +119,19 @@ def comment(
     for i, item in enumerate(functions, 1):
         if isinstance(item, dict):
             path = item["path"]
-            name = item["qualname"]
+            name = _md_cell(item["qualname"])
             span = f"#L{item['start_line']}-L{item['end_line']}"
-            sig = ", ".join(item.get("reasons") or item.get("why") or ["lexical/semantic match"])
+            sig = _md_cell(
+                ", ".join(item.get("reasons") or item.get("why") or ["lexical/semantic match"])
+            )
             lines.append(
-                f"| {i} | `{name}` | [{path}:{item['start_line']}]({blob}/{urllib.parse.quote(path)}{span}) | {sig} |"
+                f"| {i} | `{name}` | [{_md_cell(path)}:{item['start_line']}]({blob}/{urllib.parse.quote(path)}{span}) | {sig} |"
             )
         else:
             path, name = item.split("::", 1)
-            lines.append(f"| {i} | `{name}` | [{path}]({blob}/{urllib.parse.quote(path)}) |")
+            lines.append(
+                f"| {i} | `{_md_cell(name)}` | [{_md_cell(path)}]({blob}/{urllib.parse.quote(path)}) |"
+            )
     if sure is not None:
         level = "High" if sure >= 0.8 else "Medium" if sure >= 0.5 else "Low"
         tip = (
@@ -154,7 +166,9 @@ def comment(
     return "\n".join(lines)
 
 
-def pr_impact_comment(repo: str, sha: str, pr_number: int, impact: dict) -> str:
+def pr_impact_comment(
+    repo: str, sha: str, pr_number: int, impact: dict, *, warning: str | None = None
+) -> str:
     """Render a zero-LLM-cost PR blast-radius, co-change risk, and test-selection review comment."""
     blob = f"https://github.com/{repo}/blob/{sha}"
     changed = impact.get("changed_files") or []
@@ -167,6 +181,8 @@ def pr_impact_comment(repo: str, sha: str, pr_number: int, impact: dict) -> str:
         f"**Allfather PR Impact** analyzed **{len(changed)}** changed file(s) in `{repo}` at `{sha[:7]}` (zero LLM cost, `{impact.get('query_ms', 0):.0f} ms`).",
         "",
     ]
+    if warning:
+        lines += [f"> **Warning:** {warning}", ""]
     if forgotten:
         lines += [
             "### Likely Forgotten Co-Changes (Git History)",
@@ -176,7 +192,7 @@ def pr_impact_comment(repo: str, sha: str, pr_number: int, impact: dict) -> str:
         for f in forgotten[:6]:
             p = f["path"]
             lines.append(
-                f"| [`{p}`]({blob}/{urllib.parse.quote(p)}) | `{f['co_changed_with']}` "
+                f"| [`{_md_cell(p)}`]({blob}/{urllib.parse.quote(p)}) | `{_md_cell(f['co_changed_with'])}` "
                 f"| {f['shared_commits']} | {round(f['confidence'] * 100)}% |"
             )
         lines.append("")
@@ -189,9 +205,9 @@ def pr_impact_comment(repo: str, sha: str, pr_number: int, impact: dict) -> str:
         for c in callers[:8]:
             p = c["path"]
             ln = c.get("start_line", 1)
-            calls = ", ".join(f"`{s}`" for s in (c.get("calls_modified") or [])[:2])
+            calls = _md_cell(", ".join(f"`{s}`" for s in (c.get("calls_modified") or [])[:2]))
             lines.append(
-                f"| `{c['id'].split('::', 1)[-1]}` | [{p}:{ln}]({blob}/{urllib.parse.quote(p)}#L{ln}) | {calls} |"
+                f"| `{_md_cell(c['id'].split('::', 1)[-1])}` | [{_md_cell(p)}:{ln}]({blob}/{urllib.parse.quote(p)}#L{ln}) | {calls} |"
             )
         lines.append("")
     if importers:
@@ -221,13 +237,66 @@ def pr_impact_comment(repo: str, sha: str, pr_number: int, impact: dict) -> str:
     return "\n".join(lines)
 
 
-def _upsert_comment(repo: str, number: int, body: str, token: str) -> None:
-    existing = github(f"/repos/{repo}/issues/{number}/comments?per_page=100", token)
-    mine = next((c for c in existing if MARK in (c.get("body") or "")), None)
-    if mine:
-        github(f"/repos/{repo}/issues/comments/{mine['id']}", token, "PATCH", {"body": body})
-    else:
-        github(f"/repos/{repo}/issues/{number}/comments", token, "POST", {"body": body})
+def _write_step_summary(body: str) -> bool:
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "").strip()
+    if not summary_path:
+        return False
+    try:
+        with open(summary_path, "a", encoding="utf-8") as fh:
+            fh.write("\n" + body + "\n")
+        return True
+    except OSError:
+        return False
+
+
+def _upsert_comment(repo: str, number: int, body: str, token: str) -> bool:
+    try:
+        existing = github(f"/repos/{repo}/issues/{number}/comments?per_page=100", token)
+        mine = next((c for c in existing if MARK in (c.get("body") or "")), None)
+        if mine:
+            github(f"/repos/{repo}/issues/comments/{mine['id']}", token, "PATCH", {"body": body})
+        else:
+            github(f"/repos/{repo}/issues/{number}/comments", token, "POST", {"body": body})
+        return True
+    except urllib.error.HTTPError as err:
+        print(
+            f"warning: unable to post comment on {repo}#{number} (HTTP {err.code}; "
+            "common on read-only fork PR tokens) — falling back to GITHUB_STEP_SUMMARY",
+            file=sys.stderr,
+        )
+        if not _write_step_summary(body):
+            print(body)
+        return False
+
+
+def _check_shallow_diff_warning(workspace: Path, base_ref: str | None) -> str | None:
+    shallow = subprocess.run(
+        ["git", "rev-parse", "--is-shallow-repository"],
+        cwd=workspace,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    is_shallow = shallow.returncode == 0 and shallow.stdout.strip() == "true"
+    if base_ref:
+        probe = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"{base_ref}^{{commit}}"],
+            cwd=workspace,
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode != 0:
+            return (
+                f"Base commit `{base_ref}` is not present in the local checkout"
+                + (" (shallow clone detected)" if is_shallow else "")
+                + ". Configure `actions/checkout` with `fetch-depth: 0` so Allfather can compute PR diff impact and Git co-change history."
+            )
+    elif is_shallow:
+        return (
+            "Shallow clone detected (`fetch-depth: 1`). Configure `actions/checkout` with "
+            "`fetch-depth: 0` so Allfather can compute PR diff impact and Git co-change history."
+        )
+    return None
 
 
 def main() -> int:
@@ -249,15 +318,33 @@ def main() -> int:
             sys.exit("--pr mode requires --workspace pointing to a local checkout")
         from allfather.local import LocalEngine
 
-        engine = LocalEngine(args.workspace, assets_dir=RANKER.parent, use_semantic=False)
+        warning = _check_shallow_diff_warning(args.workspace, args.base_ref)
         ref = f"{args.base_ref}...HEAD" if args.base_ref else "HEAD~1"
-        impact = engine.diff_impact(ref=ref, depth=2, limit=15)
-        body = pr_impact_comment(args.repo, args.sha, args.pr, impact)
+        with LocalEngine(args.workspace, assets_dir=RANKER.parent, use_semantic=False) as engine:
+            try:
+                impact = engine.diff_impact(ref=ref, depth=2, limit=15)
+            except ValueError as err:
+                warning = warning or (
+                    f"Unable to diff `{ref}` ({err}). Configure `actions/checkout` with "
+                    "`fetch-depth: 0` so Allfather can compute PR diff impact."
+                )
+                impact = {
+                    "ref": ref,
+                    "changed_files": [],
+                    "impacted_callers": [],
+                    "impacted_importers": [],
+                    "likely_forgotten_co_changes": [],
+                    "recommended_tests": [],
+                    "query_ms": 0.0,
+                }
+        if warning:
+            print(f"warning: {warning}", file=sys.stderr)
+        body = pr_impact_comment(args.repo, args.sha, args.pr, impact, warning=warning)
         if args.dry_run or not token:
             print(body)
             return 0
-        _upsert_comment(args.repo, args.pr, body, token)
-        print(f"commented PR impact on {args.repo}#{args.pr}")
+        if _upsert_comment(args.repo, args.pr, body, token):
+            print(f"commented PR impact on {args.repo}#{args.pr}")
         return 0
 
     if args.text is None:
@@ -282,8 +369,8 @@ def main() -> int:
     if args.dry_run or not args.issue:
         print(body)
         return 0
-    _upsert_comment(args.repo, args.issue, body, token)
-    print(f"commented on {args.repo}#{args.issue}")
+    if _upsert_comment(args.repo, args.issue, body, token):
+        print(f"commented on {args.repo}#{args.issue}")
     return 0
 
 

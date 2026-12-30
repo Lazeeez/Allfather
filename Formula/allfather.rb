@@ -11,10 +11,20 @@ class Allfather < Formula
   depends_on "python@3.12"
 
   def install
-    virtualenv_install_with_resources
+    venv = virtualenv_create(libexec, "python3.12")
+    # Install wheel/sdist and runtime dependencies into the isolated Homebrew virtualenv.
+    # (For homebrew-core submission, pin all transitive deps as `resource` stanzas via homebrew-pypi-poet.)
+    system libexec/"bin/python", "-m", "pip", "install", "--no-cache-dir", buildpath
+    bin.install_symlink libexec/"bin/allfather"
   end
 
   test do
     assert_match "locate", shell_output("#{bin}/allfather --help")
+    doctor_out = shell_output("#{bin}/allfather doctor --json")
+    assert_match '"assets"', doctor_out
+
+    (testpath/"app.py").write("def handle_timeout(limit):\n    return limit * 2\n")
+    loc_out = shell_output("#{bin}/allfather locate --path #{testpath} --no-semantic --json -- handle_timeout")
+    assert_match "handle_timeout", loc_out
   end
 end

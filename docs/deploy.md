@@ -4,6 +4,8 @@ Allfather's website and its archive relay run as one Cloudflare Worker: static f
 
 ## Status, 2026-10-14
 
+> **Note on legacy `odin` resource names:** The Cloudflare Worker (`odin`), D1 database (`odin`), and Modal app (`odin-reranker`) retain their original pre-rename project identifiers so live DNS, D1 bindings, and proxy auth tokens remain uninterrupted. Do not rename these IDs in `wrangler.jsonc` or `deploy/modal/reranker.py` without migrating the corresponding live Cloudflare/Modal resources first.
+
 | Piece | State |
 |---|---|
 | The Worker `odin` (site and relay) on `allfather.dev` | live, in the Cloudflare account `lajatm9@gmail.com` |

@@ -14,6 +14,7 @@ MEMBERS = {
 }
 MAX_TEXTS = 50
 MAX_CHARS = 8000
+DEFAULT_BATCH = 16
 
 
 def download() -> None:
@@ -67,14 +68,33 @@ class Reranker:
                     f"adapter {member} does not match the hash in deploy/modal/reranker.py"
                 )
         self.members = [
-            CrossEncoder(adapter=Path(f"/adapters/{m}"), base=base, batch=MAX_TEXTS)
+            CrossEncoder(adapter=Path(f"/adapters/{m}"), base=base, batch=DEFAULT_BATCH)
             for m in MEMBERS
         ]
         for m in self.members:
             m.score("warm the kernels", ["def a():\n    pass", "def b():\n    return 1"])
 
+    def _score_member(self, member, query: str, texts: list[str]) -> list[float]:
+        import torch
+
+        orig_batch = getattr(member, "batch", DEFAULT_BATCH)
+        batch = orig_batch
+        try:
+            while True:
+                member.batch = batch
+                try:
+                    return member.score(query, texts).tolist()
+                except torch.cuda.OutOfMemoryError:
+                    torch.cuda.empty_cache()
+                    if batch <= 1:
+                        raise
+                    batch = max(1, batch // 2)
+        finally:
+            member.batch = orig_batch
+
     @modal.fastapi_endpoint(method="POST", requires_proxy_auth=True)
     def score(self, body: dict) -> dict:
+        import torch
         from fastapi import HTTPException
 
         query, texts = body.get("query"), body.get("texts")
@@ -89,4 +109,8 @@ class Reranker:
             raise HTTPException(
                 400, "expected a query and 2 to 50 texts of at most 8000 characters"
             )
-        return {"scores": [m.score(query, texts).tolist() for m in self.members]}
+        try:
+            return {"scores": [self._score_member(m, query, texts) for m in self.members]}
+        except torch.cuda.OutOfMemoryError as err:
+            torch.cuda.empty_cache()
+            raise HTTPException(503, "GPU memory temporarily exhausted; please retry") from err

@@ -36,8 +36,10 @@ describe("content security policy", () => {
     expect(allows("connect-src", "https://*.hf.co")).toBe(true);
   });
 
-  it("keeps the API and the relay same-origin and nothing else open", () => {
+  it("keeps the API and the relay same-origin and allows loopback daemon bridge", () => {
     expect(allows("connect-src", "'self'")).toBe(true);
+    expect(allows("connect-src", "http://127.0.0.1:*")).toBe(true);
+    expect(allows("connect-src", "http://localhost:*")).toBe(true);
     expect(allows("script-src", "'unsafe-eval'")).toBe(false);
     expect(allows("script-src", "*")).toBe(false);
     expect(allows("object-src", "'none'")).toBe(true);

@@ -48,6 +48,20 @@ KeyError: 'Authorization'
       line: 192,
       symbol: "Parser::parseExpr",
     });
+
+    const csharpWin = `System.InvalidOperationException: failed\r\n   at App.Billing.ChargeService.Refund(Int32 id) in C:\\Users\\dev\\src\\Billing\\ChargeService.cs:line 88`;
+    expect(extractTraceback(csharpWin)).toMatchObject({
+      errorType: "InvalidOperationException",
+      frames: [
+        {
+          file: "C:/Users/dev/src/Billing/ChargeService.cs",
+          basename: "ChargeService.cs",
+          line: 88,
+          symbol: "ChargeService.Refund",
+          language: "csharp",
+        },
+      ],
+    });
   });
 
   it("returns empty summary for plain prose without tracebacks", () => {

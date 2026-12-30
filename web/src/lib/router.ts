@@ -115,7 +115,7 @@ export function interceptLinks(): () => void {
     if (url.origin !== location.origin || /^\/(relay|api|gh|rerank|data|assets|icons)\//.test(url.pathname) || /\.\w+$/.test(url.pathname)) return;
     if (url.pathname === location.pathname && url.search === location.search && url.hash) return;
     e.preventDefault();
-    navigate(`${url.pathname}${url.search}`);
+    navigate(`${url.pathname}${url.search}${url.hash}`);
   };
   document.addEventListener("click", onClick);
   return () => document.removeEventListener("click", onClick);

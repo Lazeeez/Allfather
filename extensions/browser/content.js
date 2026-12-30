@@ -84,9 +84,33 @@
     }
   }
 
+  let scheduled = false;
+  let lastUrl = "";
+
+  function scheduleInject() {
+    const existing = document.getElementById(BTN_ID);
+    if (existing && window.location.href === lastUrl) {
+      const info = targetForUrl(window.location);
+      if (info && existing.getAttribute("href") === info.url) return;
+    }
+    if (scheduled) return;
+    scheduled = true;
+    const run = () => {
+      scheduled = false;
+      lastUrl = window.location.href;
+      inject();
+    };
+    if (typeof window.requestAnimationFrame === "function") {
+      window.requestAnimationFrame(run);
+    } else {
+      window.setTimeout(run, 50);
+    }
+  }
+
   inject();
-  document.addEventListener("turbo:load", inject);
-  document.addEventListener("pjax:end", inject);
-  const observer = new MutationObserver(() => inject());
+  lastUrl = window.location.href;
+  document.addEventListener("turbo:load", scheduleInject);
+  document.addEventListener("pjax:end", scheduleInject);
+  const observer = new MutationObserver(scheduleInject);
   observer.observe(document.documentElement, { childList: true, subtree: true });
 })();

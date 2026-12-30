@@ -4,7 +4,7 @@ import { parseBrowserQuery, unitMatchesFilter } from "../src/engine/filters.ts";
 import { githubApi } from "../src/engine/github.ts";
 import { inlineParsing, loadLocalRepo, type RepoCache } from "../src/engine/repo.ts";
 import { forServerUniversal } from "../src/engine/server.ts";
-import { chunkUniversal, detectAnyLanguage, extractUniversalMentions, isUniversalTestPath, languageTier } from "../src/engine/universal.ts";
+import { chunkUniversal, detectAnyLanguage, extractUniversalMentions, isUniversalTestPath, languageTier, stripCommentsAndStrings } from "../src/engine/universal.ts";
 import type { Unit } from "../src/engine/types.ts";
 
 describe("3-tier universal browser language engine", () => {
@@ -18,9 +18,15 @@ describe("3-tier universal browser language engine", () => {
     expect(detectAnyLanguage("package-lock.json")).toBeNull();
     expect(detectAnyLanguage("assets/icon.png")).toBeNull();
     expect(isUniversalTestPath("tests/gateway_test.cpp")).toBe(true);
+    expect(isUniversalTestPath("Tests/Billing.cs")).toBe(true);
+    expect(isUniversalTestPath("Testing/Parser.cpp")).toBe(true);
     expect(isUniversalTestPath("spec/billing_spec.rb")).toBe(true);
     expect(isUniversalTestPath("test/Vault.t.sol")).toBe(true);
     expect(isUniversalTestPath("src/gateway.cpp")).toBe(false);
+
+    const strippedCpp = stripCommentsAndStrings(["int limit = 1'000'000; // cap", "int mask = 0xFF'AA;"], "cpp");
+    expect(strippedCpp[0]).toContain("1'000'000");
+    expect(strippedCpp[1]).toContain("0xFF'AA");
   });
 
   it("extracts structural symbols across C++, C#, Kotlin, Swift, Ruby, PHP, Elixir, Solidity, Vue, and YAML fallback", () => {

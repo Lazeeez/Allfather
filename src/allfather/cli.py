@@ -6,6 +6,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 DEFAULT_CACHE = Path(".cache/repos")
 DEFAULT_GOLD_DIR = Path("data/gold")
@@ -438,7 +439,35 @@ def _print_locate_vimgrep(hits: list[dict]) -> None:
         print(f"{path}:{line}:1:{qual}{sc}{suffix}")
 
 
+def _format_why_items(why_items: Any) -> str:
+    parts: list[str] = []
+    for w in (why_items or ())[:2]:
+        if isinstance(w, dict):
+            label = w.get("label", "")
+            val = float(w.get("contribution", 0.0))
+        elif isinstance(w, (list, tuple)) and len(w) >= 2:
+            label, val = w[0], float(w[1])
+        else:
+            continue
+        parts.append(f"{label} {val:+.2f}")
+    return ", ".join(parts)
+
+
 def _print_locate_text(data: dict, *, files_only: bool = False) -> None:
+    if data.get("federated") or "diagnostics" not in data:
+        repos = ", ".join(data.get("repos") or ()) or "federated"
+        print(f"Federated locate ({repos})\n")
+        for i, hit in enumerate(data.get("hits") or (), start=1):
+            why = _format_why_items(hit.get("why"))
+            repo_prefix = f"[{hit['repo']}] " if hit.get("repo") else ""
+            meta = f"  [{', '.join(hit['reasons'])}]" if hit.get("reasons") else ""
+            print(
+                f"{i:>2}. {repo_prefix}{hit['path']}:{hit['start_line']}-{hit['end_line']}  "
+                f"{hit['qualname']}{meta}"
+            )
+            if why:
+                print(f"      why: {why}")
+        return
     d = data["diagnostics"]
     conf_val = d.get("confidence")
     conf = (
@@ -457,8 +486,7 @@ def _print_locate_text(data: dict, *, files_only: bool = False) -> None:
             print(f"{i:>2}. {fh['path']}" + (f"  ({fns})" if fns else ""))
         return
     for i, hit in enumerate(data.get("hits") or (), start=1):
-        why_items = hit.get("why") or ()
-        why = ", ".join(f"{w['label']} {w['contribution']:+.2f}" for w in why_items[:2])
+        why = _format_why_items(hit.get("why"))
         meta = f"  [{', '.join(hit['reasons'])}]" if hit.get("reasons") else ""
         print(
             f"{i:>2}. {hit['path']}:{hit['start_line']}-{hit['end_line']}  {hit['qualname']}{meta}"
@@ -488,6 +516,8 @@ def _print_locate_text(data: dict, *, files_only: bool = False) -> None:
 
 
 def cmd_locate(args: argparse.Namespace) -> None:
+    import os
+
     from allfather.daemon import try_daemon_call
     from allfather.local import (
         LocalEngine,
@@ -513,6 +543,12 @@ def cmd_locate(args: argparse.Namespace) -> None:
         and not args.rerank
         and not args.rerank_adapter
         and not args.onnx_model
+        # These overrides are local to a request and absent from the daemon protocol.
+        and args.ann is None
+        and not os.environ.get("ALLFATHER_ANN")
+        and not os.environ.get("ALLFATHER_ONNX_MODEL")
+        and not args.boost_history
+        and not args.cluster
     )
     if can_use_daemon:
         remote = try_daemon_call(
@@ -526,14 +562,17 @@ def cmd_locate(args: argparse.Namespace) -> None:
                 "include_text": args.with_source,
                 "listwise": args.listwise,
             },
+            timeout=35.0 if args.listwise else 2.5,
         )
         if remote is not None and "hits" in remote:
             if fmt == "json":
                 print(json.dumps(remote, indent=2))
             elif fmt == "vimgrep":
                 _print_locate_vimgrep(remote["hits"])
-            else:
+            elif "diagnostics" in remote or remote.get("federated"):
                 _print_locate_text(remote, files_only=args.files)
+            else:
+                print(json.dumps(remote, indent=2))
             return
 
     adapter = (
@@ -542,7 +581,7 @@ def cmd_locate(args: argparse.Namespace) -> None:
         else (default_reranker_adapter() if args.rerank else None)
     )
     onnx_dir = args.onnx_model or default_onnx_model_dir()
-    engine = LocalEngine(
+    with LocalEngine(
         root=args.path,
         assets_dir=args.assets or default_assets_dir(),
         use_semantic=not args.no_semantic,
@@ -550,17 +589,17 @@ def cmd_locate(args: argparse.Namespace) -> None:
         rerank_depth=args.rerank_depth,
         onnx_model=onnx_dir,
         ann=getattr(args, "ann", None) or default_ann_mode(),
-    )
-    res = engine.locate(
-        query,
-        top_k_results=args.k,
-        include_tests=args.include_tests,
-        scope=args.scope,
-        include_text=args.context_pack or args.with_source,
-        listwise=args.listwise,
-        boost_history=args.boost_history,
-        cluster=args.cluster,
-    )
+    ) as engine:
+        res = engine.locate(
+            query,
+            top_k_results=args.k,
+            include_tests=args.include_tests,
+            scope=args.scope,
+            include_text=args.context_pack or args.with_source,
+            listwise=args.listwise,
+            boost_history=args.boost_history,
+            cluster=args.cluster,
+        )
     if fmt == "json":
         print(json.dumps(res.to_dict(include_text=args.with_source), indent=2))
         return
@@ -667,19 +706,19 @@ def cmd_query(args: argparse.Namespace) -> None:
             },
         )
     if res is None:
-        engine = LocalEngine(
+        with LocalEngine(
             root=args.path,
             assets_dir=args.assets or default_assets_dir(),
             use_semantic=not args.no_semantic,
-        )
-        res = engine.search_code(
-            query,
-            top_k_results=args.k,
-            scope=args.scope,
-            regex=args.regex,
-            case_sensitive=args.case_sensitive,
-            include_modules=not args.no_modules,
-        )
+        ) as engine:
+            res = engine.search_code(
+                query,
+                top_k_results=args.k,
+                scope=args.scope,
+                regex=args.regex,
+                case_sensitive=args.case_sensitive,
+                include_modules=not args.no_modules,
+            )
     if fmt == "json":
         print(json.dumps(res, indent=2))
         return
@@ -723,17 +762,17 @@ def cmd_refs(args: argparse.Namespace) -> None:
             },
         )
     if res is None:
-        engine = LocalEngine(
+        with LocalEngine(
             root=args.path,
             assets_dir=args.assets or default_assets_dir(),
             use_semantic=False,
-        )
-        res = engine.find_references(
-            args.symbol,
-            scope=args.scope,
-            include_tests=not args.no_tests,
-            limit=args.limit,
-        )
+        ) as engine:
+            res = engine.find_references(
+                args.symbol,
+                scope=args.scope,
+                include_tests=not args.no_tests,
+                limit=args.limit,
+            )
     if fmt == "json":
         print(json.dumps(res, indent=2))
         return
@@ -752,12 +791,14 @@ def cmd_refs(args: argparse.Namespace) -> None:
 def cmd_cochange(args: argparse.Namespace) -> None:
     from allfather.local import LocalEngine, default_assets_dir
 
-    engine = LocalEngine(
+    with LocalEngine(
         root=args.path,
         assets_dir=args.assets or default_assets_dir(),
         use_semantic=False,
-    )
-    res = engine.co_change_neighbors(args.target, limit=args.limit, include_tests=not args.no_tests)
+    ) as engine:
+        res = engine.co_change_neighbors(
+            args.target, limit=args.limit, include_tests=not args.no_tests
+        )
     if args.json:
         print(json.dumps(res, indent=2))
         return
@@ -784,12 +825,12 @@ def cmd_cochange(args: argparse.Namespace) -> None:
 def cmd_impact(args: argparse.Namespace) -> None:
     from allfather.local import LocalEngine, default_assets_dir
 
-    engine = LocalEngine(
+    with LocalEngine(
         root=args.path,
         assets_dir=args.assets or default_assets_dir(),
         use_semantic=False,
-    )
-    res = engine.diff_impact(ref=args.ref, depth=args.depth, limit=args.limit)
+    ) as engine:
+        res = engine.diff_impact(ref=args.ref, depth=args.depth, limit=args.limit)
     if args.json:
         print(json.dumps(res, indent=2))
         return
@@ -821,12 +862,12 @@ def cmd_impact(args: argparse.Namespace) -> None:
 def cmd_inspect(args: argparse.Namespace) -> None:
     from allfather.local import LocalEngine, default_assets_dir
 
-    engine = LocalEngine(
+    with LocalEngine(
         root=args.path,
         assets_dir=args.assets or default_assets_dir(),
         use_semantic=False,
-    )
-    info = engine.inspect_symbol(args.symbol, context_lines=args.context)
+    ) as engine:
+        info = engine.inspect_symbol(args.symbol, context_lines=args.context)
     if info is None:
         sys.exit(f"symbol not found or ambiguous: {args.symbol}")
     if args.json:
@@ -1006,8 +1047,7 @@ def cmd_benchmark_repo(args: argparse.Namespace) -> None:
     import subprocess as _sp
     import tempfile
 
-    import unidiff
-
+    from allfather.eval.goldpatch import parse_patch
     from allfather.eval.metrics import QueryScore, aggregate, score
     from allfather.local import LocalEngine, default_assets_dir, default_reranker_adapter
     from allfather.parsing import universal
@@ -1072,15 +1112,15 @@ def cmd_benchmark_repo(args: argparse.Namespace) -> None:
             if not diff_raw:
                 continue
             try:
-                patch = unidiff.PatchSet.from_string(diff_raw.decode("utf-8", "replace"))
+                edits = parse_patch(diff_raw.decode("utf-8", "replace"))
             except Exception:
                 continue
             gold_files: list[str] = []
             gold_funcs: list[str] = []
-            for pf in patch:
-                if pf.is_added_file or pf.is_removed_file:
+            for edit in edits:
+                if edit.status in ("added", "removed"):
                     continue
-                rel = (pf.path or "").replace("\\", "/")
+                rel = (edit.path or "").replace("\\", "/")
                 if not rel or universal.is_universal_test_path(rel):
                     continue
                 if universal.detect_language(rel, allow_tier3=False) is None:
@@ -1091,17 +1131,27 @@ def cmd_benchmark_repo(args: argparse.Namespace) -> None:
                 if not blob or b"\0" in blob:
                     continue
                 syms = universal.extract_universal_symbols(blob, rel)
-                touched = {
-                    hln.source_line_no
-                    for h in pf
-                    for hln in h
-                    if (hln.is_removed or hln.is_added) and hln.source_line_no is not None
-                }
-                matched = [
-                    f"{rel}::{s.qualname}"
-                    for s in syms
-                    if any(s.start_line <= t <= s.end_line for t in touched)
-                ]
+                matched_names: set[str] = set()
+                for line in edit.removed_lines:
+                    for s in syms:
+                        if s.start_line <= line <= s.end_line:
+                            matched_names.add(s.qualname)
+                for ins in edit.insertions:
+                    best = None
+                    for s in syms:
+                        inside = s.start_line <= ins.after and ins.before <= s.end_line
+                        indented_touch = ins.indent > s.col and (
+                            s.start_line <= ins.after <= s.end_line
+                            or s.start_line <= ins.before <= s.end_line
+                        )
+                        if (inside or indented_touch) and (
+                            best is None
+                            or (s.end_line - s.start_line) < (best.end_line - best.start_line)
+                        ):
+                            best = s
+                    if best is not None:
+                        matched_names.add(best.qualname)
+                matched = [f"{rel}::{q}" for q in sorted(matched_names)]
                 if matched:
                     gold_files.append(rel)
                     gold_funcs.extend(matched)
@@ -1123,14 +1173,14 @@ def cmd_benchmark_repo(args: argparse.Namespace) -> None:
             if add_wt.returncode != 0:
                 continue
             try:
-                eng = LocalEngine(
+                with LocalEngine(
                     wt,
                     assets_dir=assets,
                     use_semantic=not args.no_semantic,
                     persist_cache=False,
                     rerank_adapter=adapter,
-                )
-                loc = eng.locate(body[:3000], top_k_results=10, cluster=args.cluster)
+                ) as eng:
+                    loc = eng.locate(body[:3000], top_k_results=10, cluster=args.cluster)
                 fn_scores.append(score([h.id for h in loc.hits[:10]], set(gold_funcs), ks))
                 file_scores.append(score([f.path for f in loc.files[:10]], set(gold_files), ks))
                 evaluated += 1

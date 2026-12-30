@@ -500,9 +500,14 @@ def test_epzero_ann_backend_and_local_engine_integration(tmp_path: Path) -> None
     from allfather.search.epzero_index import EpzeroVectorIndex
 
     class _FakeEpzIndex:
-        def __init__(self, vecs: np.ndarray) -> None:
+        def __init__(self, vecs: np.ndarray, metric: str = "cosine") -> None:
             self.vecs = vecs.copy()
+            self.dim = int(vecs.shape[1])
+            self.params = {"metric": metric}
             self.saved_to: str | None = None
+
+        def __len__(self) -> int:
+            return int(self.vecs.shape[0])
 
         def search(self, queries: np.ndarray, k: int = 10):
             sims = queries @ self.vecs.T
@@ -514,29 +519,30 @@ def test_epzero_ann_backend_and_local_engine_integration(tmp_path: Path) -> None
             self.saved_to = path
             Path(path).write_bytes(b"EPZ")
 
-        def add(self, vectors: np.ndarray, ids: np.ndarray) -> None:
-            self.vecs = np.vstack([self.vecs, vectors])
-
-        def delete(self, ids: list[int]) -> None:
-            pass
-
-        def maintain(self, dry_run: bool = False) -> dict:
-            return {"dry_run": dry_run, "ok": True}
-
     class _FakeEpzMod:
         def __init__(self) -> None:
             self.built = 0
             self.loaded = 0
             self.last: _FakeEpzIndex | None = None
+            mod_ref = self
+
+            class _Index:
+                @classmethod
+                def load(cls, path: str):
+                    assert Path(path).is_file()
+                    mod_ref.loaded += 1
+                    return mod_ref.last
+
+            self.Index = _Index
 
         def build(self, vecs: np.ndarray, metric: str = "cosine", recall: float = 0.95):
             self.built += 1
-            self.last = _FakeEpzIndex(vecs)
+            self.last = _FakeEpzIndex(vecs, metric=metric)
             return self.last
 
-        def load(self, path: str):
-            self.loaded += 1
-            return self.last
+        def auto_maintain(self, index, *, dry_run: bool):
+            assert index is self.last
+            return {"dry_run": dry_run, "ok": True}
 
     mod = _FakeEpzMod()
     rng = np.random.default_rng(7)
@@ -544,7 +550,11 @@ def test_epzero_ann_backend_and_local_engine_integration(tmp_path: Path) -> None
     vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
     idx = EpzeroVectorIndex.build(vecs, recall=0.98, backend=mod)
     assert idx is not None and mod.built == 1
-    got_i, got_s = idx.search(vecs[3], k=5, vectors=vecs)
+    epz_file = tmp_path / "vec.epz"
+    assert idx.save(epz_file) is True
+    loaded_idx = EpzeroVectorIndex.load(epz_file, size=16, dim=8, recall=0.98, backend=mod)
+    assert loaded_idx is not None and mod.loaded == 1
+    got_i, got_s = loaded_idx.search(vecs[3], k=5, vectors=vecs)
     assert int(got_i[0]) == 3 and got_s[0] > 0.99
     assert idx.maintain(dry_run=True)["ok"] is True
 
@@ -852,6 +862,16 @@ def test_daemon_cors_headers_and_persisted_snapshot_cache(tmp_path: Path, monkey
     assert len(view2.units) == 40
     assert eng2._last_stats.get("snapshot_cache_hit") == 1
     eng2.close()
+
+    # Changing ANN settings must invalidate both the persisted and in-memory views.
+    eng3 = LocalEngine(
+        repo, assets_dir=ASSETS, use_semantic=False, persist_cache=True, ann_threshold=1
+    )
+    view3, _ = eng3.sync()
+    assert not eng3._last_stats.get("snapshot_cache_hit")
+    eng3.ann_recall = 0.91
+    assert eng3.sync()[0] is not view3
+    eng3.close()
 
     # Daemon CORS allows allfather.dev & localhost, rejects untrusted external origins
     hub = WorkspaceHub({"mono": repo}, assets_dir=ASSETS, use_semantic=False)

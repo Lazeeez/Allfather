@@ -268,6 +268,9 @@ def make_http_server(
             path = self.path.split("?", 1)[0].rstrip("/")
             try:
                 length = int(self.headers.get("Content-Length", "0"))
+                if length < 0:
+                    self._send_json(400, {"error": "Invalid Content-Length"})
+                    return
                 if length > 2_000_000:
                     self._send_json(413, {"error": "Payload too large"})
                     return

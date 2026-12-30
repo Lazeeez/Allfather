@@ -33,6 +33,14 @@ const sitePath = (url, prefix) => {
   return page ? Response.redirect(`${url.origin}/#${url.pathname}${url.search}`, 301) : Response.redirect(`${url.origin}/`, 302);
 };
 
+const withCors = (response, cors) => {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(cors)) headers.set(k, v);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+};
+
+const hasDotSegment = (s) => s.split("/").some((seg) => !seg || seg === "." || seg === "..");
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -43,17 +51,38 @@ export default {
     const origin = request.headers.get("Origin") ?? "";
     const cors = { "Access-Control-Allow-Origin": origin || "*", "Cross-Origin-Resource-Policy": "cross-origin", Vary: "Origin" };
     if (!allowed(env, request, origin)) return new Response("origin not allowed", { status: 403, headers: cors });
-    if (url.pathname.startsWith("/api/")) return api(request, env, url.pathname.slice(4));
-    if (url.pathname.startsWith("/gh/")) return github(request, env, url);
-    if (url.pathname === "/rerank") return rerank(request, env);
-    if (url.pathname === "/rerank/warm") return warm(request, env, ctx);
-    if (request.method === "OPTIONS") return new Response(null, { headers: { ...cors, "Access-Control-Allow-Methods": "GET" } });
+    if (request.method === "OPTIONS") {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          ...cors,
+          "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+          "Access-Control-Allow-Headers": "Content-Type",
+        },
+      });
+    }
+    if (url.pathname.startsWith("/api/")) return withCors(await api(request, env, url.pathname.slice(4)), cors);
+    if (url.pathname.startsWith("/gh/")) return withCors(await github(request, env, url), cors);
+    if (url.pathname === "/rerank") return withCors(await rerank(request, env), cors);
+    if (url.pathname === "/rerank/warm") return withCors(await warm(request, env, ctx), cors);
     if (request.method !== "GET") return new Response("GET only", { status: 405, headers: cors });
     const pathname = url.pathname;
     if (prefix && !pathname.startsWith(`${prefix}/`)) return new Response("not found", { status: 404, headers: cors });
-    const m = pathname.slice(prefix.length).match(PATH);
+    const relPath = pathname.slice(prefix.length);
+    const rawPath = request.url.replace(/^[a-z]+:\/\/[^/?#]*/i, "").split(/[?#]/, 1)[0];
+    if (relPath.includes("%") || rawPath.includes("%") || hasDotSegment(rawPath.slice(prefix.length).replace(/^\/+/, ""))) {
+      return new Response("invalid path", { status: 400, headers: cors });
+    }
+    const m = relPath.match(PATH);
     if (!m) return new Response("usage: /<owner>/<repo>/<ref>", { status: 400, headers: cors });
     const [, owner, repo, ref] = m;
+    if (owner === "." || owner === ".." || repo === "." || repo === ".." || hasDotSegment(ref)) {
+      return new Response("invalid path", { status: 400, headers: cors });
+    }
+    if (env.LIMITER) {
+      const { success } = await env.LIMITER.limit({ key: `rl:${request.headers.get("CF-Connecting-IP") ?? "unknown"}` });
+      if (!success) return new Response("slow down", { status: 429, headers: cors });
+    }
     const upstream = await fetch(`https://codeload.github.com/${owner}/${repo}/tar.gz/${ref}`, {
       cf: { cacheEverything: true, cacheTtl: ref === "HEAD" ? 300 : 86400 },
     });

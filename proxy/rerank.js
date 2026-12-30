@@ -33,6 +33,12 @@ const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).pa
 export async function rerank(request, env) {
   if (request.method !== "POST") return reply({ error: "POST only" }, 405);
   if (!env.RERANK_URL || !env.MODAL_KEY || !env.MODAL_SECRET) return reply({ error: "no reranker configured" }, 501);
+  const cl = Number(request.headers.get("content-length"));
+  if (Number.isFinite(cl) && cl > MAX_BODY) return reply({ error: "too large" }, 413);
+  if (env.LIMITER) {
+    const { success } = await env.LIMITER.limit({ key: `rr:${request.headers.get("CF-Connecting-IP") ?? "unknown"}` });
+    if (!success) return reply({ error: "slow down" }, 429);
+  }
   const raw = await request.text();
   if (raw.length > MAX_BODY) return reply({ error: "too large" }, 413);
   let body;
@@ -47,10 +53,6 @@ export async function rerank(request, env) {
   const key = new Request(`https://rerank.cache/${hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(clean)))}`);
   const hit = cache && (await cache.match(key));
   if (hit) return hit;
-  if (env.LIMITER) {
-    const { success } = await env.LIMITER.limit({ key: `rr:${request.headers.get("CF-Connecting-IP") ?? "unknown"}` });
-    if (!success) return reply({ error: "slow down" }, 429);
-  }
   const upstream = await fetch(env.RERANK_URL, {
     method: "POST",
     headers: { "content-type": "application/json", "Modal-Key": env.MODAL_KEY, "Modal-Secret": env.MODAL_SECRET },

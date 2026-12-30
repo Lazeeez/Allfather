@@ -7,6 +7,7 @@ Windsurf, VS Code, and Antigravity can invoke Allfather directly on any local re
 
 from __future__ import annotations
 
+import importlib.metadata
 import json
 import sys
 from pathlib import Path
@@ -16,7 +17,20 @@ from allfather.diagnosis.probes import execute_probe_local
 from allfather.local import LocalEngine, default_assets_dir, format_context_pack
 
 PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "allfather", "version": "0.1.0"}
+try:
+    _PACKAGE_VERSION = importlib.metadata.version("allfather")
+except importlib.metadata.PackageNotFoundError:
+    _PACKAGE_VERSION = "0.2.0"
+SERVER_INFO = {"name": "allfather", "version": _PACKAGE_VERSION}
+_MAX_MESSAGE_BYTES = 10_000_000
+
+
+class _FrameError(Exception):
+    def __init__(self, message: str, *, framed: bool, code: int = -32700) -> None:
+        super().__init__(message)
+        self.framed = framed
+        self.code = code
+
 
 TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -67,6 +81,16 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "default": False,
                     "description": "Opt-in Stage-4 BYOK/Ollama listwise reranking over top 10 when configured.",
+                },
+                "boost_history": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Softly boost files touched by similar historical fix commits.",
+                },
+                "cluster": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Promote tightly coupled call/import/co-change siblings into top-10 for multi-file bugs.",
                 },
             },
             "required": ["query"],
@@ -306,10 +330,19 @@ class MCPServer:
             rerank_adapter=rerank_adapter,
         )
 
-    def handle_message(self, msg: dict[str, Any]) -> dict[str, Any] | None:
+    def handle_message(self, msg: Any) -> dict[str, Any] | None:
+        if not isinstance(msg, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request: expected JSON object"},
+            }
         method = msg.get("method")
+        if "id" not in msg:
+            return None
         req_id = msg.get("id")
-        params = msg.get("params") or {}
+        raw_params = msg.get("params")
+        params = raw_params if isinstance(raw_params, dict) else {}
 
         if req_id is None and isinstance(method, str) and method.startswith("notifications/"):
             return None
@@ -373,6 +406,8 @@ class MCPServer:
                 scope=scope,
                 include_text=include_text or fmt == "context_pack",
                 listwise=bool(args.get("listwise", False)),
+                boost_history=bool(args.get("boost_history", False)),
+                cluster=bool(args.get("cluster", False)),
             )
             if fmt == "context_pack":
                 return format_context_pack(res, query, max_functions=min(top_k, 8)), False
@@ -480,8 +515,16 @@ def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:
         stripped = line.strip()
         if not stripped:
             continue
-        if stripped.startswith(b"{"):
-            return json.loads(stripped.decode("utf-8")), False
+        if stripped.startswith((b"{", b"[")):
+            try:
+                parsed = json.loads(stripped.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as err:
+                raise _FrameError(f"Parse error: {err}", framed=False, code=-32700) from err
+            if not isinstance(parsed, dict):
+                raise _FrameError(
+                    "Invalid Request: expected JSON object", framed=False, code=-32600
+                )
+            return parsed, False
         headers: dict[str, str] = {}
         while True:
             decoded = line.decode("ascii", errors="replace").strip()
@@ -493,13 +536,29 @@ def _read_message(stream: BinaryIO) -> tuple[dict[str, Any] | None, bool]:
             line = stream.readline()
             if not line:
                 return None, True
-        length = int(headers.get("content-length", "0"))
+        raw_len = headers.get("content-length", "0")
+        try:
+            length = int(raw_len)
+        except ValueError as err:
+            raise _FrameError(
+                f"Invalid Content-Length: {raw_len!r}", framed=True, code=-32600
+            ) from err
         if length <= 0:
+            if length < 0:
+                raise _FrameError(f"Invalid Content-Length: {length}", framed=True, code=-32600)
             return None, True
+        if length > _MAX_MESSAGE_BYTES:
+            raise _FrameError("Message too large", framed=True, code=-32600)
         body = stream.read(length)
         if not body:
             return None, True
-        return json.loads(body.decode("utf-8")), True
+        try:
+            parsed = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as err:
+            raise _FrameError(f"Parse error: {err}", framed=True, code=-32700) from err
+        if not isinstance(parsed, dict):
+            raise _FrameError("Invalid Request: expected JSON object", framed=True, code=-32600)
+        return parsed, True
 
 
 def _write_message(stream: BinaryIO, payload: dict[str, Any], framed: bool) -> None:
@@ -536,6 +595,17 @@ def serve_stdio(
         while True:
             try:
                 msg, framed = _read_message(inp)
+            except _FrameError as err:
+                _write_message(
+                    out,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": None,
+                        "error": {"code": err.code, "message": str(err)},
+                    },
+                    framed=err.framed,
+                )
+                continue
             except json.JSONDecodeError as err:
                 _write_message(
                     out,

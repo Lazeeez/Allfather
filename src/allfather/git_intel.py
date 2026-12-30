@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 import re
 import subprocess
+import threading
 import time
 from collections import defaultdict
 from collections.abc import Sequence
@@ -101,6 +102,7 @@ class LocalGitIntel:
     def __init__(self, root: Path, *, max_commits: int = 2000) -> None:
         self.root = root.resolve()
         self.max_commits = max_commits
+        self._lock = threading.RLock()
         self._head: str | None = None
         self._commits: list[CommitRecord] = []
         self._file_commits: dict[str, list[int]] = {}
@@ -114,80 +116,117 @@ class LocalGitIntel:
         out = _run_git(self.root, ["rev-parse", "--verify", "HEAD"], timeout=5.0)
         return out.decode("utf-8", "replace").strip() if out else None
 
-    def _ensure_loaded(self) -> bool:
-        head = self.head_oid()
-        if head is None:
-            self._loaded = True
-            self._head = None
-            self._commits = []
-            self._file_commits = {}
-            self._msg_index = None
-            return False
-        if self._loaded and self._head == head:
-            return True
-
-        raw = _run_git(
-            self.root,
-            [
-                "log",
-                f"-n{self.max_commits}",
-                "--no-renames",
-                "--name-only",
-                "--format=%x00%H%x1f%ct%x1f%an%x1f%s%x01",
-            ],
-            timeout=20.0,
-        )
-        self._head = head
-        self._loaded = True
-        self._commits = []
-        self._file_commits = defaultdict(list)
-        if not raw:
-            self._msg_index = None
-            return False
-
-        text = raw.decode("utf-8", "replace")
-        for rec in text.split("\0")[1:]:
-            meta_part, _, files_part = rec.partition("\x01")
-            fields = meta_part.strip().split("\x1f")
-            if len(fields) < 4:
-                continue
-            sha, ts_str, author, subject = fields[0], fields[1], fields[2], fields[3]
-            try:
-                ts = int(ts_str)
-            except ValueError:
-                ts = 0
-            files = tuple(
-                dict.fromkeys(
-                    line.strip().replace("\\", "/")
-                    for line in files_part.splitlines()
-                    if line.strip() and universal.detect_language(line.strip()) is not None
-                )
-            )
-            if not files:
-                continue
-            idx = len(self._commits)
-            self._commits.append(
-                CommitRecord(
-                    sha=sha,
-                    timestamp=ts,
-                    author=author,
-                    subject=subject,
-                    files=files,
-                    is_fix=bool(_FIX_RE.search(subject)),
-                )
-            )
-            for f in files:
-                self._file_commits[f].append(idx)
-
-        if self._commits:
-            vocab = Vocab()
-            docs = [vocab.vectorize(code_counts(c.subject)) for c in self._commits]
-            self._vocab = vocab
-            self._msg_index = BM25Index.from_docs(docs, len(vocab))
+    def _validate_ref(self, ref: str) -> str:
+        """Validate a user-supplied git ref or range to prevent option injection."""
+        if not ref or len(ref) > 256:
+            raise ValueError("invalid git ref")
+        if ref.startswith("-"):
+            raise ValueError(f"invalid git ref: {ref!r}")
+        if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in ref):
+            raise ValueError(f"invalid git ref: {ref!r}")
+        if "..." in ref:
+            left, right = ref.split("...", 1)
+            if ".." in left or ".." in right or (not left and not right):
+                raise ValueError(f"invalid git ref range: {ref!r}")
+            parts = [p for p in (left, right) if p]
+        elif ".." in ref:
+            left, right = ref.split("..", 1)
+            if ".." in left or ".." in right or (not left and not right):
+                raise ValueError(f"invalid git ref range: {ref!r}")
+            parts = [p for p in (left, right) if p]
         else:
-            self._vocab = None
-            self._msg_index = None
-        return bool(self._commits)
+            parts = [ref]
+        for part in parts:
+            if part.startswith("-"):
+                raise ValueError(f"invalid git ref: {ref!r}")
+            if (
+                _run_git(
+                    self.root,
+                    ["rev-parse", "--verify", "--quiet", f"{part}^{{commit}}"],
+                    timeout=5.0,
+                )
+                is None
+            ):
+                raise ValueError(f"unknown git ref: {part!r}")
+        return ref
+
+    def _ensure_loaded(self) -> bool:
+        with self._lock:
+            head = self.head_oid()
+            if head is None:
+                self._loaded = True
+                self._head = None
+                self._commits = []
+                self._file_commits = {}
+                self._vocab = None
+                self._msg_index = None
+                return False
+            if self._loaded and self._head == head:
+                return bool(self._commits)
+
+            raw = _run_git(
+                self.root,
+                [
+                    "log",
+                    f"-n{self.max_commits}",
+                    "--no-renames",
+                    "--name-only",
+                    "--format=%x00%H%x1f%ct%x1f%an%x1f%s%x01",
+                ],
+                timeout=20.0,
+            )
+            commits: list[CommitRecord] = []
+            file_commits: dict[str, list[int]] = defaultdict(list)
+            if raw:
+                text = raw.decode("utf-8", "replace")
+                for rec in text.split("\0")[1:]:
+                    meta_part, _, files_part = rec.partition("\x01")
+                    fields = meta_part.strip().split("\x1f")
+                    if len(fields) < 4:
+                        continue
+                    sha, ts_str, author, subject = fields[0], fields[1], fields[2], fields[3]
+                    try:
+                        ts = int(ts_str)
+                    except ValueError:
+                        ts = 0
+                    files = tuple(
+                        dict.fromkeys(
+                            line.strip().replace("\\", "/")
+                            for line in files_part.splitlines()
+                            if line.strip() and universal.detect_language(line.strip()) is not None
+                        )
+                    )
+                    if not files:
+                        continue
+                    idx = len(commits)
+                    commits.append(
+                        CommitRecord(
+                            sha=sha,
+                            timestamp=ts,
+                            author=author,
+                            subject=subject,
+                            files=files,
+                            is_fix=bool(_FIX_RE.search(subject)),
+                        )
+                    )
+                    for f in files:
+                        file_commits[f].append(idx)
+
+            if commits:
+                vocab = Vocab()
+                docs = [vocab.vectorize(code_counts(c.subject)) for c in commits]
+                msg_index: BM25Index | None = BM25Index.from_docs(docs, len(vocab))
+            else:
+                vocab = None
+                msg_index = None
+
+            self._head = head
+            self._commits = commits
+            self._file_commits = dict(file_commits)
+            self._vocab = vocab
+            self._msg_index = msg_index
+            self._loaded = True
+            return bool(commits)
 
     def co_changes(
         self,
@@ -198,18 +237,21 @@ class LocalGitIntel:
         existing_paths: set[str] | None = None,
     ) -> list[CoChangePartner]:
         """Files that frequently change in the same commits as `path`."""
-        if not self._ensure_loaded():
-            return []
+        with self._lock:
+            if not self._ensure_loaded():
+                return []
+            commits = self._commits
+            file_commits = self._file_commits
         norm = path.replace("\\", "/")
-        c_idxs = self._file_commits.get(norm)
+        c_idxs = file_commits.get(norm)
         if not c_idxs:
             return []
-        now = self._commits[0].timestamp if self._commits else int(time.time())
+        now = commits[0].timestamp if commits else int(time.time())
         scores: dict[str, float] = defaultdict(float)
         shared: dict[str, int] = defaultdict(int)
         denom = 0
         for ci in c_idxs:
-            c = self._commits[ci]
+            c = commits[ci]
             n_files = len(c.files)
             if n_files < 2 or n_files > _MAX_COMMIT_FILES:
                 continue
@@ -299,19 +341,22 @@ class LocalGitIntel:
 
     def file_summary(self, path: str, *, recent_limit: int = 5) -> dict[str, Any]:
         """Churn, fix churn, and recent commit summaries for a file."""
-        if not self._ensure_loaded():
-            return {"churn_90d": 0, "churn_365d": 0, "fix_churn_365d": 0, "recent_commits": []}
+        with self._lock:
+            if not self._ensure_loaded():
+                return {"churn_90d": 0, "churn_365d": 0, "fix_churn_365d": 0, "recent_commits": []}
+            commits = self._commits
+            file_commits = self._file_commits
         norm = path.replace("\\", "/")
-        c_idxs = self._file_commits.get(norm, [])
+        c_idxs = file_commits.get(norm, [])
         if not c_idxs:
             return {"churn_90d": 0, "churn_365d": 0, "fix_churn_365d": 0, "recent_commits": []}
-        now = self._commits[0].timestamp
+        now = commits[0].timestamp
         churn_90 = 0
         churn_365 = 0
         fix_365 = 0
         recent: list[dict[str, Any]] = []
         for ci in c_idxs:
-            c = self._commits[ci]
+            c = commits[ci]
             age_days = max(0.0, (now - c.timestamp) / _DAY)
             if age_days <= 90.0:
                 churn_90 += 1
@@ -338,15 +383,19 @@ class LocalGitIntel:
 
     def commit_similarity(self, query: str, *, top: int = 30) -> dict[str, float]:
         """Files touched by past commits whose message resembles `query`."""
-        if not self._ensure_loaded() or self._msg_index is None or self._vocab is None:
-            return {}
-        scores = self._msg_index.scores(self._vocab.lookup(code_counts(query)))
+        with self._lock:
+            if not self._ensure_loaded() or self._msg_index is None or self._vocab is None:
+                return {}
+            commits = self._commits
+            msg_index = self._msg_index
+            vocab = self._vocab
+        scores = msg_index.scores(vocab.lookup(code_counts(query)))
         out: dict[str, float] = defaultdict(float)
         for ci in top_k(scores, top):
             sc = float(scores[ci])
             if sc <= 0:
                 break
-            c = self._commits[int(ci)]
+            c = commits[int(ci)]
             if len(c.files) > _MAX_COMMIT_FILES:
                 continue
             w = sc / math.sqrt(len(c.files))
@@ -356,16 +405,20 @@ class LocalGitIntel:
 
     def similar_commits(self, query: str, *, limit: int = 5) -> list[dict[str, Any]]:
         """Past commits (prioritizing bug fixes) whose message matches `query`."""
-        if not self._ensure_loaded() or self._msg_index is None or self._vocab is None:
-            return []
-        scores = self._msg_index.scores(self._vocab.lookup(code_counts(query)))
-        now = self._commits[0].timestamp if self._commits else int(time.time())
+        with self._lock:
+            if not self._ensure_loaded() or self._msg_index is None or self._vocab is None:
+                return []
+            commits = self._commits
+            msg_index = self._msg_index
+            vocab = self._vocab
+        scores = msg_index.scores(vocab.lookup(code_counts(query)))
+        now = commits[0].timestamp if commits else int(time.time())
         ranked: list[tuple[float, CommitRecord]] = []
         for ci in top_k(scores, max(limit * 4, 20)):
             sc = float(scores[ci])
             if sc <= 0:
                 break
-            c = self._commits[int(ci)]
+            c = commits[int(ci)]
             if len(c.files) > _MAX_COMMIT_FILES:
                 continue
             boosted = sc * (1.25 if c.is_fix else 1.0)
@@ -390,11 +443,12 @@ class LocalGitIntel:
             return []
         args = ["diff", "--unified=0", "--no-color"]
         if ref:
-            args.append(ref)
+            args.append(self._validate_ref(ref))
         else:
             head = self.head_oid()
             if head is not None:
                 args.append("HEAD")
+        args.append("--")
         raw = _run_git(self.root, args, timeout=15.0)
         if not raw:
             return []

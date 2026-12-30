@@ -1,5 +1,7 @@
 export const CONNECT = [
   "'self'",
+  "http://127.0.0.1:*",
+  "http://localhost:*",
   "https://api.github.com",
   "https://raw.githubusercontent.com",
   "https://cdn.jsdelivr.net",

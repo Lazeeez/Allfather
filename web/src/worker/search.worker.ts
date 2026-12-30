@@ -441,6 +441,14 @@ async function search(id: number, query: string, semantic: boolean, server: bool
     if (!sig.m.lastFrame && um.frames.length) sig.m.lastFrame = um.frames[um.frames.length - 1];
     for (const p of um.paths) if (!sig.m.pyPaths.includes(p)) sig.m.pyPaths.push(p);
   }
+  // C# / TypeScript / Java interface-to-concrete expansion: `IMapper` -> also match `Mapper`
+  for (const [ident, cnt] of [...sig.m.idents.entries()]) {
+    if (ident.length >= 4 && ident[0] === "I" && /[A-Z]/.test(ident[1]) && /[a-z]/.test(ident[2])) {
+      const concrete = ident.slice(1);
+      if (!sig.m.idents.has(concrete)) sig.m.idents.set(concrete, cnt);
+      if (sig.m.codeIdents.has(ident)) sig.m.codeIdents.add(concrete);
+    }
+  }
   const rawRanked = rankUnits(index, model, stage, sig);
   const ranked = bq.hasFilters
     ? { ...rawRanked, candidates: rawRanked.candidates.filter((c) => unitMatchesFilter(c.unit, bq)) }

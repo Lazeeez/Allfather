@@ -11,16 +11,18 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import hashlib
+import io
 import json
 import math
 import os
-import pickle
 import re
 import shlex
 import sqlite3
 import subprocess
 import threading
 import time
+import zipfile
+import zlib
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -866,8 +868,8 @@ def _build_guidance(
     )
 
 
-_CACHE_SCHEMA_VERSION = "v3"
-_SNAPSHOT_SCHEMA_VERSION = "s1"
+_CACHE_SCHEMA_VERSION = "v4"
+_SNAPSHOT_SCHEMA_VERSION = "s2"
 
 
 def _default_local_cache_path(root: Path) -> Path:
@@ -879,8 +881,191 @@ def _default_local_cache_path(root: Path) -> Path:
     return base / f"{key}.sqlite"
 
 
-def _snapshot_cache_path(root: Path) -> Path:
-    return _default_local_cache_path(root).with_suffix(".snap.pkl")
+def _snapshot_cache_path(
+    root: Path, *, include_tests: bool = False, scope: str | None = None
+) -> Path:
+    base = _default_local_cache_path(root)
+    tag = "t" if include_tests else "n"
+    if scope:
+        sh = hashlib.blake2b(scope.encode("utf-8", "replace"), digest_size=4).hexdigest()
+        return base.with_name(f"{base.stem}.{tag}.{sh}.snap.npz")
+    return base.with_name(f"{base.stem}.{tag}.snap.npz")
+
+
+def _serialize_unit(u: LocalUnit) -> list[Any]:
+    return [
+        u.id,
+        u.path,
+        u.qualname,
+        u.kind,
+        u.start_line,
+        u.end_line,
+        u.text,
+        list(u.calls),
+        u.key.hex(),
+    ]
+
+
+def _deserialize_unit(raw: list[Any]) -> LocalUnit:
+    return LocalUnit(
+        id=str(raw[0]),
+        path=str(raw[1]),
+        qualname=str(raw[2]),
+        kind=str(raw[3]),
+        start_line=int(raw[4]),
+        end_line=int(raw[5]),
+        text=str(raw[6]),
+        calls=tuple(str(c) for c in raw[7]),
+        key=bytes.fromhex(str(raw[8])),
+    )
+
+
+def _serialize_parsed_file(pf: _ParsedFile) -> bytes:
+    payload = {
+        "m": pf.mtime_ns,
+        "s": pf.size,
+        "h": pf.content_sha.hex(),
+        "u": [_serialize_unit(u) for u in pf.units],
+        "tc": [dict(tc) for tc in pf.term_counts],
+        "pt": dict(pf.path_terms),
+        "mu": _serialize_unit(pf.module_unit) if pf.module_unit is not None else None,
+        "imp": list(pf.imports),
+        "ref": [[n, ln, k] for n, ln, k in pf.refs],
+    }
+    return zlib.compress(json.dumps(payload, separators=(",", ":")).encode("utf-8"), level=1)
+
+
+def _deserialize_parsed_file(blob: bytes) -> _ParsedFile:
+    data = json.loads(zlib.decompress(blob).decode("utf-8"))
+    return _ParsedFile(
+        mtime_ns=int(data["m"]),
+        size=int(data["s"]),
+        content_sha=bytes.fromhex(str(data["h"])),
+        units=[_deserialize_unit(u) for u in data["u"]],
+        term_counts=[Counter({str(k): int(v) for k, v in tc.items()}) for tc in data["tc"]],
+        path_terms=Counter({str(k): int(v) for k, v in data["pt"].items()}),
+        module_unit=_deserialize_unit(data["mu"]) if data.get("mu") is not None else None,
+        imports=tuple(str(x) for x in data.get("imp", ())),
+        refs=tuple((str(r[0]), int(r[1]), str(r[2])) for r in data.get("ref", ())),
+    )
+
+
+def _save_snapshot_cache(path: Path, sig_digest: str, vocab: Vocab, view: _SnapshotView) -> None:
+    vocab_terms = [""] * len(vocab._ids)
+    for term, idx in vocab._ids.items():
+        vocab_terms[idx] = term
+    meta = {
+        "version": _SNAPSHOT_SCHEMA_VERSION,
+        "sig_digest": sig_digest,
+        "vocab": vocab_terms,
+        "ids": view.ids,
+        "files": view.files,
+        "units": [_serialize_unit(u) for u in view.units],
+        "module_units": [_serialize_unit(u) for u in view.module_units],
+        "names": dict(view.names),
+        "imports_by_file": {k: list(v) for k, v in view.imports_by_file.items()},
+        "imported_by_file": {k: list(v) for k, v in view.imported_by_file.items()},
+        "raw_imports_by_file": {k: list(v) for k, v in view.raw_imports_by_file.items()},
+        "refs_by_file": {
+            k: [[n, ln, kind] for n, ln, kind in v] for k, v in view.refs_by_file.items()
+        },
+    }
+    arr_buf = io.BytesIO()
+    arrays: dict[str, np.ndarray] = {
+        "bm25_data": view.index.matrix.data,
+        "bm25_indices": view.index.matrix.indices,
+        "bm25_indptr": view.index.matrix.indptr,
+        "bm25_shape": np.asarray(view.index.matrix.shape, dtype=np.int64),
+        "bm25_idf": view.index.idf,
+        "bm25_lengths": view.index.lengths,
+        "file_of_doc": view.file_of_doc,
+        "graph_data": view.graph.data,
+        "graph_indices": view.graph.indices,
+        "graph_indptr": view.graph.indptr,
+        "graph_shape": np.asarray(view.graph.shape, dtype=np.int64),
+    }
+    if view.embeddings is not None:
+        arrays["embeddings"] = view.embeddings
+    np.savez(arr_buf, **arrays)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_snap = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with zipfile.ZipFile(tmp_snap, "w", compression=zipfile.ZIP_STORED) as zf:
+            zf.writestr(
+                "meta.json",
+                json.dumps(meta, separators=(",", ":")).encode("utf-8"),
+                compress_type=zipfile.ZIP_DEFLATED,
+            )
+            zf.writestr("arrays.npz", arr_buf.getvalue())
+        os.replace(tmp_snap, path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            tmp_snap.unlink()
+        raise
+
+
+def _load_snapshot_cache(path: Path, sig_digest: str) -> tuple[Vocab, _SnapshotView] | None:
+    with zipfile.ZipFile(path, "r") as zf:
+        meta = json.loads(zf.read("meta.json").decode("utf-8"))
+        if (
+            not isinstance(meta, dict)
+            or meta.get("version") != _SNAPSHOT_SCHEMA_VERSION
+            or meta.get("sig_digest") != sig_digest
+        ):
+            return None
+        with np.load(io.BytesIO(zf.read("arrays.npz")), allow_pickle=False) as arrs:
+            bm25_shape = tuple(int(x) for x in arrs["bm25_shape"].tolist())
+            bm25 = BM25Index.__new__(BM25Index)
+            bm25.matrix = sp.csc_matrix(
+                (arrs["bm25_data"], arrs["bm25_indices"], arrs["bm25_indptr"]),
+                shape=bm25_shape,
+            )
+            bm25.idf = arrs["bm25_idf"].astype(np.float32, copy=True)
+            bm25.lengths = arrs["bm25_lengths"].astype(np.float32, copy=True)
+            bm25.n_docs = bm25_shape[0]
+            file_of_doc = arrs["file_of_doc"].astype(np.int64, copy=True)
+            graph_shape = tuple(int(x) for x in arrs["graph_shape"].tolist())
+            graph = sp.csr_matrix(
+                (arrs["graph_data"], arrs["graph_indices"], arrs["graph_indptr"]),
+                shape=graph_shape,
+            )
+            embeddings = (
+                arrs["embeddings"].astype(np.float32, copy=True) if "embeddings" in arrs else None
+            )
+
+    vocab = Vocab()
+    vocab._ids = {str(term): idx for idx, term in enumerate(meta["vocab"])}
+    ids = [str(x) for x in meta["ids"]]
+    units = [_deserialize_unit(u) for u in meta["units"]]
+    module_units = [_deserialize_unit(u) for u in meta.get("module_units", ())]
+    view = _SnapshotView(
+        ids=ids,
+        index=bm25,
+        file_of_doc=file_of_doc,
+        files=[str(f) for f in meta["files"]],
+        units=units,
+        names=Counter({str(k): int(v) for k, v in meta["names"].items()}),
+        graph=graph,
+        graph_csc=graph.tocsc(),
+        embeddings=embeddings,
+        id_to_row={uid: idx for idx, uid in enumerate(ids)},
+        module_units=module_units,
+        imports_by_file={
+            str(k): tuple(str(x) for x in v) for k, v in meta.get("imports_by_file", {}).items()
+        },
+        imported_by_file={
+            str(k): tuple(str(x) for x in v) for k, v in meta.get("imported_by_file", {}).items()
+        },
+        raw_imports_by_file={
+            str(k): tuple(str(x) for x in v) for k, v in meta.get("raw_imports_by_file", {}).items()
+        },
+        refs_by_file={
+            str(k): tuple((str(r[0]), int(r[1]), str(r[2])) for r in v)
+            for k, v in meta.get("refs_by_file", {}).items()
+        },
+    )
+    return vocab, view
 
 
 class _LocalDiskCache:
@@ -888,9 +1073,10 @@ class _LocalDiskCache:
 
     def __init__(self, path: Path) -> None:
         self._conn: sqlite3.Connection | None = None
+        self._lock = threading.Lock()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            conn = sqlite3.connect(str(path), timeout=2.0)
+            conn = sqlite3.connect(str(path), timeout=5.0, check_same_thread=False)
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             conn.execute(
@@ -913,69 +1099,84 @@ class _LocalDiskCache:
             self._conn = None
 
     def get_file(self, rel: str, mtime_ns: int, size: int) -> _ParsedFile | None:
-        if self._conn is None:
-            return None
-        try:
-            row = self._conn.execute(
-                "SELECT payload FROM files WHERE rel=? AND mtime_ns=? AND size=?",
-                (rel, mtime_ns, size),
-            ).fetchone()
-            if row is None:
+        with self._lock:
+            if self._conn is None:
                 return None
-            return pickle.loads(row[0])
-        except (sqlite3.Error, pickle.UnpicklingError, EOFError, AttributeError):
-            return None
+            try:
+                row = self._conn.execute(
+                    "SELECT payload FROM files WHERE rel=? AND mtime_ns=? AND size=?",
+                    (rel, mtime_ns, size),
+                ).fetchone()
+                if row is None:
+                    return None
+                return _deserialize_parsed_file(row[0])
+            except (
+                sqlite3.Error,
+                zlib.error,
+                json.JSONDecodeError,
+                KeyError,
+                ValueError,
+                TypeError,
+            ):
+                return None
 
     def put_files(self, items: list[tuple[str, _ParsedFile]]) -> None:
-        if self._conn is None or not items:
+        if not items:
             return
-        try:
-            self._conn.executemany(
-                "INSERT OR REPLACE INTO files(rel, mtime_ns, size, payload) VALUES(?, ?, ?, ?)",
-                [
-                    (rel, pf.mtime_ns, pf.size, pickle.dumps(pf, protocol=pickle.HIGHEST_PROTOCOL))
-                    for rel, pf in items
-                ],
-            )
-            self._conn.commit()
-        except sqlite3.Error:
-            pass
+        with self._lock:
+            if self._conn is None:
+                return
+            try:
+                self._conn.executemany(
+                    "INSERT OR REPLACE INTO files(rel, mtime_ns, size, payload) VALUES(?, ?, ?, ?)",
+                    [(rel, pf.mtime_ns, pf.size, _serialize_parsed_file(pf)) for rel, pf in items],
+                )
+                self._conn.commit()
+            except sqlite3.Error:
+                pass
 
     def get_vectors(self, keys: list[bytes], dim: int) -> dict[bytes, np.ndarray]:
-        if self._conn is None or not keys:
+        if not keys:
             return {}
         out: dict[bytes, np.ndarray] = {}
-        try:
-            for start in range(0, len(keys), 500):
-                chunk = keys[start : start + 500]
-                q = ",".join("?" for _ in chunk)
-                for k, blob in self._conn.execute(
-                    f"SELECT unit_key, vec FROM vectors WHERE unit_key IN ({q})", chunk
-                ):
-                    arr = np.frombuffer(blob, dtype=np.float32)
-                    if arr.size == dim:
-                        out[bytes(k)] = arr.copy()
-        except sqlite3.Error:
-            return {}
+        with self._lock:
+            if self._conn is None:
+                return {}
+            try:
+                for start in range(0, len(keys), 500):
+                    chunk = keys[start : start + 500]
+                    q = ",".join("?" for _ in chunk)
+                    for k, blob in self._conn.execute(
+                        f"SELECT unit_key, vec FROM vectors WHERE unit_key IN ({q})", chunk
+                    ):
+                        arr = np.frombuffer(blob, dtype=np.float32)
+                        if arr.size == dim:
+                            out[bytes(k)] = arr.copy()
+            except sqlite3.Error:
+                return {}
         return out
 
     def put_vectors(self, items: list[tuple[bytes, np.ndarray]]) -> None:
-        if self._conn is None or not items:
+        if not items:
             return
-        try:
-            self._conn.executemany(
-                "INSERT OR REPLACE INTO vectors(unit_key, vec) VALUES(?, ?)",
-                [(k, np.asarray(v, dtype=np.float32).tobytes()) for k, v in items],
-            )
-            self._conn.commit()
-        except sqlite3.Error:
-            pass
+        with self._lock:
+            if self._conn is None:
+                return
+            try:
+                self._conn.executemany(
+                    "INSERT OR REPLACE INTO vectors(unit_key, vec) VALUES(?, ?)",
+                    [(k, np.asarray(v, dtype=np.float32).tobytes()) for k, v in items],
+                )
+                self._conn.commit()
+            except sqlite3.Error:
+                pass
 
     def close(self) -> None:
-        if self._conn is not None:
-            with contextlib.suppress(sqlite3.Error):
-                self._conn.close()
-            self._conn = None
+        with self._lock:
+            if self._conn is not None:
+                with contextlib.suppress(sqlite3.Error):
+                    self._conn.close()
+                self._conn = None
 
 
 def default_reranker_adapter() -> Path | None:
@@ -1092,6 +1293,7 @@ class LocalEngine:
     _git_intel: LocalGitIntel | None = field(default=None, init=False, repr=False)
     _last_stats: dict[str, int] = field(default_factory=dict, init=False, repr=False)
     _sync_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
+    _state_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
     _watch_stop: threading.Event | None = field(default=None, init=False, repr=False)
     _watch_thread: threading.Thread | None = field(default=None, init=False, repr=False)
     _watch_backend: str = field(default="none", init=False, repr=False)
@@ -1100,10 +1302,17 @@ class LocalEngine:
         self.root = self.root.resolve()
         self.assets_dir = self.assets_dir.resolve()
 
+    def __enter__(self) -> LocalEngine:
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
     def _git(self) -> LocalGitIntel:
-        if self._git_intel is None:
-            self._git_intel = LocalGitIntel(self.root)
-        return self._git_intel
+        with self._state_lock:
+            if self._git_intel is None:
+                self._git_intel = LocalGitIntel(self.root)
+            return self._git_intel
 
     def start_watcher(
         self,
@@ -1151,7 +1360,8 @@ class LocalEngine:
                         if stop.is_set():
                             break
                         with contextlib.suppress(Exception):
-                            self._file_list_cache.clear()
+                            with self._state_lock:
+                                self._file_list_cache.clear()
                             self.sync(include_tests=include_tests, force_refresh=True)
                 except Exception:
                     # If the OS watcher fails (e.g. inotify limit), fall back to polling cleanly.
@@ -1195,45 +1405,49 @@ class LocalEngine:
     def _get_onnx_encoder(self) -> Any:
         if self.onnx_model is None:
             return None
-        if not self._onnx_loaded:
-            self._onnx_loaded = True
-            try:
-                from allfather.search.onnx_dense import OnnxDenseEncoder
+        with self._state_lock:
+            if not self._onnx_loaded:
+                self._onnx_loaded = True
+                try:
+                    from allfather.search.onnx_dense import OnnxDenseEncoder
 
-                self._onnx = OnnxDenseEncoder(self.onnx_model)
-            except Exception:
-                self._onnx = None
-        return self._onnx
+                    self._onnx = OnnxDenseEncoder(self.onnx_model)
+                except Exception:
+                    self._onnx = None
+            return self._onnx
 
     def _get_reranker(self) -> Any:
         if self.rerank_adapter is None:
             return None
-        if not self._ce_loaded:
-            self._ce_loaded = True
-            try:
-                import torch
+        with self._state_lock:
+            if not self._ce_loaded:
+                self._ce_loaded = True
+                try:
+                    import torch
 
-                from allfather.rank.cross_encoder import CrossEncoder
+                    from allfather.rank.cross_encoder import CrossEncoder
 
-                device = (
-                    "cuda"
-                    if torch.cuda.is_available()
-                    else "mps"
-                    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available()
-                    else "cpu"
-                )
-                self._ce = CrossEncoder(adapter=self.rerank_adapter, device=device)
-            except Exception:
-                self._ce = None
-        return self._ce
+                    device = (
+                        "cuda"
+                        if torch.cuda.is_available()
+                        else "mps"
+                        if getattr(torch.backends, "mps", None)
+                        and torch.backends.mps.is_available()
+                        else "cpu"
+                    )
+                    self._ce = CrossEncoder(adapter=self.rerank_adapter, device=device)
+                except Exception:
+                    self._ce = None
+            return self._ce
 
     def _get_disk_cache(self) -> _LocalDiskCache | None:
         if not self.persist_cache:
             return None
-        if not self._disk_loaded:
-            self._disk_loaded = True
-            self._disk_cache = _LocalDiskCache(_default_local_cache_path(self.root))
-        return self._disk_cache
+        with self._state_lock:
+            if not self._disk_loaded:
+                self._disk_loaded = True
+                self._disk_cache = _LocalDiskCache(_default_local_cache_path(self.root))
+            return self._disk_cache
 
     def _git_index_sig(self) -> tuple[int, int] | None:
         idx = self.root / ".git" / "index"
@@ -1249,15 +1463,17 @@ class LocalEngine:
         key = (languages, scope or "")
         git_sig = self._git_index_sig()
         now = time.monotonic()
-        if not force_refresh and key in self._file_list_cache:
-            cached_at, cached_git_sig, cached_paths = self._file_list_cache[key]
-            if git_sig is not None and cached_git_sig == git_sig and (now - cached_at) < 5.0:
-                return cached_paths
-            if git_sig is None and (now - cached_at) < 2.0:
-                return cached_paths
+        with self._state_lock:
+            if not force_refresh and key in self._file_list_cache:
+                cached_at, cached_git_sig, cached_paths = self._file_list_cache[key]
+                if git_sig is not None and cached_git_sig == git_sig and (now - cached_at) < 5.0:
+                    return list(cached_paths)
+                if git_sig is None and (now - cached_at) < 2.0:
+                    return list(cached_paths)
         paths = _list_repo_files(self.root, languages, scope)
-        self._file_list_cache[key] = (now, git_sig, paths)
-        return paths
+        with self._state_lock:
+            self._file_list_cache[key] = (now, git_sig, paths)
+        return list(paths)
 
     def _load_models(self) -> None:
         if self._ranker is None:
@@ -1379,7 +1595,23 @@ class LocalEngine:
         if newly_parsed and disk is not None:
             disk.put_files(newly_parsed)
 
-        sig = (include_tests, scope or "", tuple(file_sigs), self._static is not None)
+        static_sig: tuple[int, int] | None = None
+        if self._static is not None:
+            try:
+                st_mod = os.stat(self.assets_dir / "static-model.bin")
+                static_sig = (st_mod.st_mtime_ns, st_mod.st_size)
+            except OSError:
+                static_sig = (0, 0)
+
+        sig = (
+            include_tests,
+            scope or "",
+            tuple(file_sigs),
+            static_sig,
+            self.ann,
+            self.ann_threshold,
+            self.ann_recall,
+        )
         if self._view is not None and self._view_signature == sig:
             self._last_stats = {
                 "files_reparsed": 0,
@@ -1391,17 +1623,16 @@ class LocalEngine:
         sig_digest = hashlib.blake2b(
             repr(sig).encode("utf-8", "replace"), digest_size=12
         ).hexdigest()
-        snap_path = _snapshot_cache_path(self.root) if self.persist_cache else None
+        snap_path = (
+            _snapshot_cache_path(self.root, include_tests=include_tests, scope=scope)
+            if self.persist_cache
+            else None
+        )
         if snap_path is not None and snap_path.is_file() and reparsed == 0:
             try:
-                cached_snap = pickle.loads(snap_path.read_bytes())
-                if (
-                    isinstance(cached_snap, dict)
-                    and cached_snap.get("version") == _SNAPSHOT_SCHEMA_VERSION
-                    and cached_snap.get("sig_digest") == sig_digest
-                ):
-                    self._vocab = cached_snap["vocab"]
-                    view = cached_snap["view"]
+                loaded = _load_snapshot_cache(snap_path, sig_digest)
+                if loaded is not None:
+                    self._vocab, view = loaded
                     self._view = view
                     self._view_signature = sig
                     self._last_stats = {
@@ -1511,8 +1742,12 @@ class LocalEngine:
                         recall=self.ann_recall,
                         backend=self._ann_backend,
                     )
-                    if ann_index is not None and epz_path is not None:
-                        ann_index.save(epz_path)
+                    if ann_index is not None and epz_path is not None and ann_index.save(epz_path):
+                        cache_stem = _default_local_cache_path(self.root).stem
+                        for sibling in epz_path.parent.glob(f"{cache_stem}.*.epz"):
+                            if sibling.name != epz_path.name:
+                                with contextlib.suppress(OSError):
+                                    sibling.unlink()
 
         ids = [u.id for u in units]
         view = _SnapshotView(
@@ -1542,20 +1777,7 @@ class LocalEngine:
         }
         if snap_path is not None and n_docs >= 32 and ann_index is None:
             with contextlib.suppress(Exception):
-                snap_path.parent.mkdir(parents=True, exist_ok=True)
-                tmp_snap = snap_path.with_suffix(".snap.tmp")
-                tmp_snap.write_bytes(
-                    pickle.dumps(
-                        {
-                            "version": _SNAPSHOT_SCHEMA_VERSION,
-                            "sig_digest": sig_digest,
-                            "vocab": self._vocab,
-                            "view": view,
-                        },
-                        protocol=pickle.HIGHEST_PROTOCOL,
-                    )
-                )
-                tmp_snap.replace(snap_path)
+                _save_snapshot_cache(snap_path, sig_digest, self._vocab, view)
         return view, (time.perf_counter() - t0) * 1000.0
 
     def status(self, *, include_tests: bool = False, scope: str | None = None) -> dict[str, Any]:
@@ -1623,12 +1845,14 @@ class LocalEngine:
             )
 
         title, code = issue_fields(query)
-        lex = view.index.scores(self._vocab.lookup(code_counts(query)))
-        title_lex = view.index.scores(self._vocab.lookup(code_counts(title)))
+        with self._sync_lock:
+            q_vec = self._vocab.lookup(code_counts(query))
+            t_vec = self._vocab.lookup(code_counts(title))
+            c_vec = self._vocab.lookup(code_counts(code)) if code else None
+        lex = view.index.scores(q_vec)
+        title_lex = view.index.scores(t_vec)
         code_lex = (
-            view.index.scores(self._vocab.lookup(code_counts(code)))
-            if code
-            else np.zeros(len(view.units), np.float32)
+            view.index.scores(c_vec) if c_vec is not None else np.zeros(len(view.units), np.float32)
         )
 
         sem: np.ndarray | None = None
@@ -1664,19 +1888,22 @@ class LocalEngine:
             if self.multi_view and len(view.units):
                 mv_cands = set(top_k(lex, min(150, len(view.units))).tolist())
                 mv_cands.update(top_k(sem, min(120, len(view.units))).tolist())
-                mv_missing = [
-                    i
-                    for i in mv_cands
-                    if view.units[i].key not in self._sig_vectors
-                    and (view.units[i].end_line - view.units[i].start_line) >= 12
-                ]
+                with self._state_lock:
+                    mv_missing = [
+                        i
+                        for i in mv_cands
+                        if view.units[i].key not in self._sig_vectors
+                        and (view.units[i].end_line - view.units[i].start_line) >= 12
+                    ]
                 if mv_missing:
                     mv_texts = [_signature_view_text(view.units[i]) for i in mv_missing]
                     mv_vecs = self._static.encode(mv_texts)
-                    for row_i, u_idx in enumerate(mv_missing):
-                        self._sig_vectors[view.units[u_idx].key] = mv_vecs[row_i]
-                for i in mv_cands:
-                    sv = self._sig_vectors.get(view.units[i].key)
+                    with self._state_lock:
+                        for row_i, u_idx in enumerate(mv_missing):
+                            self._sig_vectors[view.units[u_idx].key] = mv_vecs[row_i]
+                with self._state_lock:
+                    sig_snapshot = {i: self._sig_vectors.get(view.units[i].key) for i in mv_cands}
+                for i, sv in sig_snapshot.items():
                     if sv is not None:
                         s_q = float(sv @ qvecs[0])
                         if s_q > float(sem[i]):
@@ -1690,22 +1917,27 @@ class LocalEngine:
             cand_rows = set(top_k(lex, min(120, len(view.units))).tolist())
             if sem is not None:
                 cand_rows.update(top_k(sem, min(120, len(view.units))).tolist())
-            missing_idx = [i for i in cand_rows if view.units[i].key not in self._onnx_vectors]
+            with self._state_lock:
+                missing_idx = [i for i in cand_rows if view.units[i].key not in self._onnx_vectors]
             if missing_idx:
                 texts = [
                     _unit_text(view.units[i].qualname, view.units[i].text) for i in missing_idx
                 ]
                 vecs = onnx_enc.encode(texts)
-                for row_i, u_idx in enumerate(missing_idx):
-                    self._onnx_vectors[view.units[u_idx].key] = vecs[row_i]
+                with self._state_lock:
+                    for row_i, u_idx in enumerate(missing_idx):
+                        self._onnx_vectors[view.units[u_idx].key] = vecs[row_i]
             oq = onnx_enc.encode([query, title])
             if oq.shape[0] == 2 and oq.shape[1] > 0:
                 if sem is None:
                     sem = np.zeros(len(view.units), dtype=np.float32)
                 if title_sem is None:
                     title_sem = np.zeros(len(view.units), dtype=np.float32)
-                for i in cand_rows:
-                    v = self._onnx_vectors.get(view.units[i].key)
+                with self._state_lock:
+                    onnx_snapshot = {
+                        i: self._onnx_vectors.get(view.units[i].key) for i in cand_rows
+                    }
+                for i, v in onnx_snapshot.items():
                     if v is not None and v.shape[0] == oq.shape[1]:
                         sem[i] = float(0.5 * sem[i] + 0.5 * float(v @ oq[0]))
                         title_sem[i] = float(0.5 * title_sem[i] + 0.5 * float(v @ oq[1]))
@@ -1715,16 +1947,19 @@ class LocalEngine:
             missing_keys: list[bytes] = []
             missing_texts: list[str] = []
             seen_missing: set[bytes] = set()
-            for u in view.units:
-                if u.key not in self.dense_cache and u.key not in seen_missing:
-                    seen_missing.add(u.key)
-                    missing_keys.append(u.key)
-                    missing_texts.append(f"{u.path}::{u.qualname}\n{u.text}")
+            with self._state_lock:
+                for u in view.units:
+                    if u.key not in self.dense_cache and u.key not in seen_missing:
+                        seen_missing.add(u.key)
+                        missing_keys.append(u.key)
+                        missing_texts.append(f"{u.path}::{u.qualname}\n{u.text}")
             if missing_keys:
                 d_vecs = self.dense_encoder.encode_documents(missing_texts)
-                for key, vec in zip(missing_keys, d_vecs, strict=True):
-                    self.dense_cache[key] = np.asarray(vec, dtype=np.float16)
-            d_mat = np.vstack([self.dense_cache[u.key] for u in view.units]).astype(np.float32)
+                with self._state_lock:
+                    for key, vec in zip(missing_keys, d_vecs, strict=True):
+                        self.dense_cache[key] = np.asarray(vec, dtype=np.float16)
+            with self._state_lock:
+                d_mat = np.vstack([self.dense_cache[u.key] for u in view.units]).astype(np.float32)
             dq = np.asarray(self.dense_encoder.encode_query(query), dtype=np.float32).reshape(-1)
             dt = np.asarray(self.dense_encoder.encode_query(title), dtype=np.float32).reshape(-1)
             d_sem = (d_mat @ dq).astype(np.float32)
@@ -2052,24 +2287,6 @@ class LocalEngine:
             confidence_calibrated=calibrated,
             raw_confidence=raw_conf_prob,
         )
-        all_repo_paths = self._cached_repo_files(self._languages(), scope)
-        top_paths = list(dict.fromkeys(h.path for h in hits[:3]))
-        co_map: dict[str, dict[str, Any]] = {}
-        git_intel = self._git()
-        existing_set = set(all_repo_paths)
-        for src in top_paths:
-            for partner in git_intel.co_changes(
-                src, limit=5, include_tests=False, existing_paths=existing_set
-            ):
-                if partner.path in top_paths:
-                    continue
-                prev = co_map.get(partner.path)
-                if prev is None or partner.score > prev["score"]:
-                    co_map[partner.path] = {**partner.to_dict(), "with": src}
-        co_changes = tuple(sorted(co_map.values(), key=lambda x: (-x["score"], x["path"]))[:6])
-        related_tests = tuple(git_intel.related_tests(top_paths, all_repo_paths, limit=6))
-        similar_commits = tuple(git_intel.similar_commits(query, limit=4))
-
         hypotheses: tuple[dict[str, str], ...] = ()
         recommended_count: int | None = None
         if listwise and len(hits) >= 2:
@@ -2096,6 +2313,54 @@ class LocalEngine:
                 hypotheses = lw.hypotheses
                 recommended_count = lw.recommended_count
                 stage_name = "listwise"
+                # Propagate listwise hit order into file_hits so file-level results stay aligned.
+                lw_funcs_by_file: dict[str, list[str]] = {}
+                lw_file_order: list[str] = []
+                for h in hits:
+                    if h.path not in lw_funcs_by_file:
+                        lw_file_order.append(h.path)
+                        lw_funcs_by_file[h.path] = []
+                    if h.qualname not in lw_funcs_by_file[h.path]:
+                        lw_funcs_by_file[h.path].append(h.qualname)
+                prior_by_path = {fh.path: fh for fh in file_hits}
+                new_file_hits: list[FileHit] = []
+                for rank_i, fpath in enumerate(lw_file_order):
+                    prior = prior_by_path.get(fpath)
+                    funcs = lw_funcs_by_file[fpath][:4]
+                    if prior is not None:
+                        for fn in prior.functions:
+                            if fn not in funcs and len(funcs) < 4:
+                                funcs.append(fn)
+                    new_file_hits.append(
+                        FileHit(
+                            path=fpath,
+                            score=float(-math.log1p(rank_i + 1)),
+                            functions=tuple(funcs),
+                        )
+                    )
+                lw_path_set = set(lw_file_order)
+                for fh in file_hits:
+                    if fh.path not in lw_path_set:
+                        new_file_hits.append(fh)
+                file_hits = new_file_hits[:top_k_results]
+
+        all_repo_paths = self._cached_repo_files(self._languages(), scope)
+        top_paths = list(dict.fromkeys(h.path for h in hits[:3]))
+        co_map: dict[str, dict[str, Any]] = {}
+        git_intel = self._git()
+        existing_set = set(all_repo_paths)
+        for src in top_paths:
+            for partner in git_intel.co_changes(
+                src, limit=5, include_tests=False, existing_paths=existing_set
+            ):
+                if partner.path in top_paths:
+                    continue
+                prev = co_map.get(partner.path)
+                if prev is None or partner.score > prev["score"]:
+                    co_map[partner.path] = {**partner.to_dict(), "with": src}
+        co_changes = tuple(sorted(co_map.values(), key=lambda x: (-x["score"], x["path"]))[:6])
+        related_tests = tuple(git_intel.related_tests(top_paths, all_repo_paths, limit=6))
+        similar_commits = tuple(git_intel.similar_commits(query, limit=4))
 
         return LocateResult(
             root=str(self.root),
@@ -2456,14 +2721,19 @@ class LocalEngine:
                     "hits": [],
                 }
             if len(all_units) >= 64:
-                if include_modules:
-                    if view.trigram_all is None:
-                        view.trigram_all = TrigramIndex([u.text for u in all_units])
-                    t_idx = view.trigram_all
-                else:
-                    if view.trigram_units is None:
-                        view.trigram_units = TrigramIndex([u.text for u in all_units])
-                    t_idx = view.trigram_units
+                with self._state_lock:
+                    t_idx = view.trigram_all if include_modules else view.trigram_units
+                if t_idx is None:
+                    built = TrigramIndex([u.text for u in all_units])
+                    with self._state_lock:
+                        if include_modules:
+                            if view.trigram_all is None:
+                                view.trigram_all = built
+                            t_idx = view.trigram_all
+                        else:
+                            if view.trigram_units is None:
+                                view.trigram_units = built
+                            t_idx = view.trigram_units
                 cand_ids = t_idx.candidates_for_regex(parsed.regex_pattern)
                 if cand_ids is not None:
                     trigram_prefiltered = True
@@ -2481,7 +2751,9 @@ class LocalEngine:
         sem_scores: np.ndarray | None = None
         free = parsed.free_text.strip()
         if free and len(view.units):
-            lex_scores = view.index.scores(self._vocab.lookup(code_counts(free)))
+            with self._sync_lock:
+                free_vec = self._vocab.lookup(code_counts(free))
+            lex_scores = view.index.scores(free_vec)
             if self._static is not None and view.embeddings is not None:
                 qv = self._static.encode([free])[0]
                 sem_scores = (view.embeddings @ qv).astype(np.float32)

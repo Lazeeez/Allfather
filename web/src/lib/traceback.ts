@@ -101,7 +101,7 @@ export function extractTraceback(text: string): TraceSummary {
   }
 
   // C#: at Namespace.Class.Method(...) in C:\path\File.cs:line 42
-  for (const m of text.matchAll(/at\s+([\w.<>`]+)\([^)]*\)\s+in\s+([^\r\n:]+\.cs):line\s+(\d+)/g)) {
+  for (const m of text.matchAll(/at\s+([\w.<>`]+)\([^)]*\)\s+in\s+((?:[A-Za-z]:)?[^\r\n:]+\.cs):line\s+(\d+)/g)) {
     const parts = m[1].split(".");
     const sym = parts.length >= 2 ? `${parts[parts.length - 2]}.${parts[parts.length - 1]}` : m[1];
     add(m[2], Number(m[3]), sym, "csharp");

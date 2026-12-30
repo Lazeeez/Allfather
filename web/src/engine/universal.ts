@@ -180,7 +180,18 @@ export function isUniversalTestPath(path: string): boolean {
   const parts = path.replace(/\\/g, "/").split("/");
   const name = parts[parts.length - 1].toLowerCase();
   const dirs = parts.slice(0, -1).map((d) => d.toLowerCase());
-  if (dirs.some((d) => d === "spec" || d === "specs" || d === "unit_tests")) return true;
+  if (
+    dirs.some(
+      (d) =>
+        d === "spec" ||
+        d === "specs" ||
+        d === "test" ||
+        d === "tests" ||
+        d === "__tests__" ||
+        d === "testing" ||
+        d === "unit_tests",
+    )
+  ) return true;
   if (name.endsWith(".t.sol")) return true;
   const dot = name.lastIndexOf(".");
   const stem = dot >= 0 ? name.slice(0, dot) : name;
@@ -259,6 +270,17 @@ export function stripCommentsAndStrings(lines: readonly string[], lang: string):
       if (semiC && ch === ";") break;
       if (pctC && ch === "%") break;
       if (ch === '"' || ch === "'" || ch === "`") {
+        if (
+          ch === "'" &&
+          lang === "cpp" &&
+          i > 0 &&
+          i + 1 < ln.length &&
+          /[0-9a-fA-F]/.test(ln[i - 1]) &&
+          /[0-9a-fA-F]/.test(nxt)
+        ) {
+          out += ch;
+          continue;
+        }
         quote = ch;
         out += ch;
         continue;
