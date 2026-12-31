@@ -633,7 +633,13 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
   }, [query, semanticOn, serverOn, info, isPrivate, w.semanticIndex?.state]); // re-ranks when the semantic index is ready
 
   // The address bar always holds a shareable link to what is on screen.
-  const link = info && !isPrivate ? searchHref({ repo: info.repo }, query.trim().slice(0, 500) || undefined) : href("search");
+  const activeIssueNum = issueUrl ? issueNumber(issueUrl) : null;
+  const link = info && !isPrivate
+    ? searchHref(
+        { repo: info.repo, issue: activeIssueNum || undefined, pr: prBlast?.number || undefined },
+        query.trim().slice(0, 500) || undefined,
+      )
+    : href("search");
   useEffect(() => {
     if (active && info && !isPrivate) replaceUrl(link);
   }, [active, link, isPrivate]);
@@ -886,7 +892,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     try {
       const done = await shareCard(
         { repo: info.repo, query, hits: w.results.hits.slice(0, 3), stage: STAGE_TEXT[w.results.stage] ?? "", site: location.host || "allfather.dev" },
-        `${location.origin}${location.pathname}${link}`,
+        `${location.origin}${link}`,
       );
       setCarding(done);
     } catch {
@@ -897,7 +903,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
 
   const share = async () => {
     try {
-      await navigator.clipboard.writeText(`${location.origin}${location.pathname}${link}`);
+      await navigator.clipboard.writeText(`${location.origin}${link}`);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {

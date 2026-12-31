@@ -1,8 +1,8 @@
 {
   "name": "allfather-code-search",
   "displayName": "Allfather Code Search & MCP",
-  "description": "Local universal bug localization, structured code search, diff impact analysis, and 10-tool MCP server for VS Code and Cursor.",
-  "version": "0.2.0",
+  "description": "Local universal bug localization, structured code search, diff impact analysis, Claude Code pre-turn hook, and 10-tool MCP server for VS Code and Cursor.",
+  "version": "0.3.0",
   "publisher": "allfather",
   "license": "MIT",
   "engines": {
@@ -39,6 +39,14 @@
       {
         "command": "allfather.diffImpact",
         "title": "Allfather: Diff Impact Analysis"
+      },
+      {
+        "command": "allfather.installHook",
+        "title": "Allfather: Install Claude Code Pre-Turn Hook"
+      },
+      {
+        "command": "allfather.copyShareLink",
+        "title": "Allfather: Copy Shareable allfather.dev Link"
       },
       {
         "command": "allfather.doctor",

@@ -1,4 +1,4 @@
-// Zero-dependency VS Code / Cursor extension wrapping Allfather's CLI & 10-tool MCP server.
+// Zero-dependency VS Code / Cursor extension wrapping Allfather's CLI, pre-turn hook, & 10-tool MCP server.
 const vscode = require("vscode");
 const { execFile } = require("node:child_process");
 const path = require("node:path");
@@ -22,23 +22,41 @@ function workspaceRoot() {
   return folder.uri.fsPath;
 }
 
-function runAllfatherJson(subArgs, cwd, positional = []) {
-  const { command, argsPrefix } = getConfig();
-  const tail = positional.length ? ["--", ...positional] : [];
-  const args = [...argsPrefix, ...subArgs, "--json", ...tail];
+function runExec(command, args, cwd) {
   return new Promise((resolve, reject) => {
     execFile(command, args, { cwd, maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       if (err) {
         reject(new Error(stderr?.trim() || err.message));
         return;
       }
-      try {
-        resolve(JSON.parse(stdout));
-      } catch (parseErr) {
-        reject(new Error(`Invalid JSON from Allfather: ${parseErr.message}`));
-      }
+      resolve(stdout);
     });
   });
+}
+
+async function runAllfatherJson(subArgs, cwd, positional = []) {
+  const { command, argsPrefix } = getConfig();
+  const tail = positional.length ? ["--", ...positional] : [];
+  const args = [...argsPrefix, ...subArgs, "--json", ...tail];
+  const stdout = await runExec(command, args, cwd);
+  try {
+    return JSON.parse(stdout);
+  } catch (parseErr) {
+    throw new Error(`Invalid JSON from Allfather: ${parseErr.message}`);
+  }
+}
+
+function parseGitHubRepo(remoteUrl) {
+  if (!remoteUrl) return null;
+  const trimmed = remoteUrl.trim().replace(/\.git$/, "");
+  const ssh = trimmed.match(/github\.com[:/]([\w.-]+\/[\w.-]+)$/i);
+  return ssh ? ssh[1] : null;
+}
+
+function buildShareLink(repoSlug, query) {
+  const base = `https://allfather.dev/search?repo=${encodeURIComponent(repoSlug)}`;
+  const clean = (query || "").trim().slice(0, 400);
+  return clean ? `${base}#q=${encodeURIComponent(clean)}` : base;
 }
 
 async function openLocation(root, relPath, line = 1) {
@@ -62,6 +80,29 @@ async function showHitPicker(root, title, items) {
 function activate(context) {
   const output = vscode.window.createOutputChannel("Allfather");
 
+  // Status bar item surfacing live index & Epzero multi-view backend state.
+  const statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 95);
+  statusBar.command = "allfather.doctor";
+  statusBar.text = "$(search) Allfather";
+  statusBar.tooltip = "Allfather Local Code Search — click to run diagnostics";
+  statusBar.show();
+
+  const refreshStatus = async () => {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!root) return;
+    try {
+      const info = await runAllfatherJson(["status", "--path", root], root);
+      const backend = info.multi_view_backend === "epzero" ? "Epzero" : "NumPy";
+      const units = typeof info.units === "number" ? info.units.toLocaleString("en-US") : "?";
+      statusBar.text = `$(search) Allfather · ${backend}`;
+      statusBar.tooltip = `Allfather (${units} units · multi-view: ${backend}) — click to run diagnostics`;
+    } catch {
+      statusBar.text = "$(search) Allfather";
+      statusBar.tooltip = "Allfather Local Code Search — click to run diagnostics";
+    }
+  };
+  void refreshStatus();
+
   // Register MCP Server Definition Provider when supported by the host editor (VS Code 1.99+ / Cursor).
   if (vscode.lm && typeof vscode.lm.registerMcpServerDefinitionProvider === "function") {
     const emitter = new vscode.EventEmitter();
@@ -76,7 +117,7 @@ function activate(context) {
           const args = [...argsPrefix, "mcp", "--path", root];
           if (watch) args.push("--watch");
           if (rerank) args.push("--rerank");
-          return [new vscode.McpStdioServerDefinition("Allfather Local Code Search", command, args, {}, "0.2.0")];
+          return [new vscode.McpStdioServerDefinition("Allfather Local Code Search", command, args, {}, "0.3.0")];
         },
       }),
       vscode.workspace.onDidChangeConfiguration((e) => {
@@ -87,6 +128,7 @@ function activate(context) {
 
   context.subscriptions.push(
     output,
+    statusBar,
     vscode.commands.registerCommand("allfather.locateBug", async () => {
       const root = workspaceRoot();
       if (!root) return;
@@ -183,6 +225,42 @@ function activate(context) {
       }
     }),
 
+    vscode.commands.registerCommand("allfather.installHook", async () => {
+      const root = workspaceRoot();
+      if (!root) return;
+      try {
+        const { command, argsPrefix } = getConfig();
+        const out = await runExec(command, [...argsPrefix, "init", "--hook", "--path", root], root);
+        output.appendLine(out.trim());
+        vscode.window.showInformationMessage("Allfather: Claude Code pre-turn hook installed in .claude/settings.local.json.");
+        void refreshStatus();
+      } catch (err) {
+        output.appendLine(String(err));
+        vscode.window.showErrorMessage(`Allfather hook install failed: ${err.message}`);
+      }
+    }),
+
+    vscode.commands.registerCommand("allfather.copyShareLink", async () => {
+      const root = workspaceRoot();
+      if (!root) return;
+      try {
+        const remote = await runExec("git", ["remote", "get-url", "origin"], root);
+        const repoSlug = parseGitHubRepo(remote);
+        if (!repoSlug) {
+          vscode.window.showWarningMessage("Allfather: could not detect a GitHub origin remote.");
+          return;
+        }
+        const editor = vscode.window.activeTextEditor;
+        const selected = editor && !editor.selection.isEmpty ? editor.document.getText(editor.selection) : "";
+        const url = buildShareLink(repoSlug, selected);
+        await vscode.env.clipboard.writeText(url);
+        vscode.window.showInformationMessage(`Copied shareable link: ${url}`);
+      } catch (err) {
+        output.appendLine(String(err));
+        vscode.window.showErrorMessage(`Allfather copy link failed: ${err.message}`);
+      }
+    }),
+
     vscode.commands.registerCommand("allfather.doctor", async () => {
       const root = workspaceRoot();
       if (!root) return;
@@ -194,6 +272,7 @@ function activate(context) {
         output.show(true);
         const status = res.ok ? "Allfather environment OK" : "Allfather found setup hints (see Output)";
         vscode.window.showInformationMessage(status);
+        void refreshStatus();
       } catch (err) {
         output.appendLine(String(err));
         vscode.window.showErrorMessage(`Allfather doctor failed: ${err.message}`);
@@ -204,4 +283,4 @@ function activate(context) {
 
 function deactivate() {}
 
-module.exports = { activate, deactivate };
+module.exports = { activate, deactivate, parseGitHubRepo, buildShareLink };
