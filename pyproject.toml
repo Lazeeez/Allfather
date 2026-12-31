@@ -1,6 +1,6 @@
 [project]
 name = "allfather"
-version = "0.2.0"
+version = "0.2.1"
 description = "Universal code search and bug localization engine: BM25 + static embeddings + LambdaMART + call/import/git-co-change graphs + 10-tool MCP server"
 readme = "README.md"
 license = "MIT"
