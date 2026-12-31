@@ -100,6 +100,74 @@ def _merge_codex_toml(path: Path, entry: dict[str, Any], *, dry_run: bool) -> di
     }
 
 
+def _is_allfather_hook_entry(entry: Any) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    inner = entry.get("hooks")
+    if isinstance(inner, list):
+        for h in inner:
+            if isinstance(h, dict):
+                cmd = str(h.get("command") or "").lower()
+                if "allfather" in cmd and "hook" in cmd:
+                    return True
+    cmd = str(entry.get("command") or "").lower()
+    return "allfather" in cmd and "hook" in cmd
+
+
+def _merge_claude_hook(
+    path: Path,
+    *,
+    hook_command: str,
+    dry_run: bool,
+) -> dict[str, Any]:
+    existing: dict[str, Any] = {}
+    existed = path.is_file()
+    if existed:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                existing = raw
+        except (OSError, json.JSONDecodeError) as err:
+            return {"path": str(path), "status": "error", "error": f"Invalid JSON: {err}"}
+
+    hooks_section = existing.get("hooks")
+    hooks_section = dict(hooks_section) if isinstance(hooks_section, dict) else {}
+
+    existing_submit = hooks_section.get("UserPromptSubmit")
+    submit_list = list(existing_submit) if isinstance(existing_submit, list) else []
+
+    new_entry = {
+        "hooks": [
+            {
+                "type": "command",
+                "command": hook_command,
+            }
+        ]
+    }
+
+    replaced = False
+    for i, item in enumerate(submit_list):
+        if _is_allfather_hook_entry(item):
+            submit_list[i] = new_entry
+            replaced = True
+            break
+    if not replaced:
+        submit_list.append(new_entry)
+
+    hooks_section["UserPromptSubmit"] = submit_list
+    updated = {**existing, "hooks": hooks_section}
+    rendered = json.dumps(updated, indent=2) + "\n"
+    if not dry_run:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(rendered, encoding="utf-8")
+    return {
+        "path": str(path),
+        "status": "would_update" if dry_run else ("updated" if existed else "created"),
+        "command": hook_command,
+        "preview": rendered if dry_run else None,
+    }
+
+
 def _upsert_rules(path: Path, *, dry_run: bool) -> dict[str, Any]:
     existed = path.is_file()
     text = path.read_text(encoding="utf-8") if existed else ""
@@ -152,6 +220,7 @@ def run_init(
     watch: bool = True,
     rerank: bool = False,
     rules: bool = False,
+    hook: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Configure Allfather MCP across the requested coding agents in `root`."""
@@ -238,10 +307,20 @@ def run_init(
         target_doc = resolved / ("CLAUDE.md" if (resolved / "CLAUDE.md").exists() else "AGENTS.md")
         rules_result = _upsert_rules(target_doc, dry_run=dry_run)
 
+    hook_result: dict[str, Any] | None = None
+    if hook:
+        hook_cmd = " ".join([command, *prefix, "hook", "--format", "claude"])
+        hook_result = _merge_claude_hook(
+            resolved / ".claude" / "settings.local.json",
+            hook_command=hook_cmd,
+            dry_run=dry_run,
+        )
+
     return {
         "root": str(resolved),
         "dry_run": dry_run,
         "targets": chosen,
         "files": results,
         "rules": rules_result,
+        "hook": hook_result,
     }

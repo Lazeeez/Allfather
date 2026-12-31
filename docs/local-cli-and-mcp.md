@@ -140,6 +140,17 @@ allfather probe --kind ast_symbol_exists --target-path src/auth.py --params '{"s
 allfather benchmark-repo --path . --limit 25
 ```
 
+### `allfather hook` — Pre-Turn Agent Context Hook (`UserPromptSubmit`)
+Injects a compact, confidence-calibrated `<allfather-context>` block (top-k candidate functions, 1-hop callers/callees, related tests, and anti-anchoring guidance) before each substantive coding-agent turn while skipping trivial chat turns and slash commands with zero latency overhead:
+
+```bash
+# Claude Code UserPromptSubmit hook mode (reads JSON stdin, emits hookSpecificOutput JSON)
+echo '{"prompt":"redirect drops Authorization header on retry","cwd":"."}' | allfather hook --format claude
+
+# Plain-text preview on an explicit prompt
+allfather hook --path . --prompt "redirect drops Authorization header on retry" --format text --top-k 5 --max-chars 2800
+```
+
 ---
 
 ## 4. Persistent Multi-Repo Daemon (`allfather serve`) & Browser Bridge
@@ -174,15 +185,17 @@ What you get automatically:
 
 ### 1-Command Setup (Recommended)
 ```bash
-# Auto-detect Claude Code, Cursor, VS Code, Codex, and Windsurf + install agent rules
-uvx allfather init --rules
+# Auto-detect Claude Code, Cursor, VS Code, Codex, and Windsurf + install agent rules & pre-turn hook
+uvx allfather init --rules --hook
 
 # Or configure one specific client
-uvx allfather init --target claude --rules
+uvx allfather init --target claude --rules --hook
 uvx allfather init --target cursor --rules
 uvx allfather init --target vscode --rules
 uvx allfather init --target codex --rules
 ```
+
+Passing `--hook` idempotently registers `allfather hook --format claude` as a Claude Code `UserPromptSubmit` hook in `.claude/settings.local.json` without overwriting any existing hooks or settings.
 
 ### Manual JSON Snippet (Any MCP-Compatible Client)
 ```json

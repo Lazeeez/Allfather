@@ -190,9 +190,56 @@ class EpzeroMultiVectorIndex:
     their signature or error-message signal.
     """
 
-    def __init__(self, native: Any | None, views: list[np.ndarray]) -> None:
+    def __init__(
+        self,
+        native: Any | None,
+        views: list[np.ndarray] | None = None,
+        *,
+        dim: int = 0,
+        views_by_id: dict[int, np.ndarray] | None = None,
+    ) -> None:
         self._native = native
-        self._views = views
+        self._views: list[np.ndarray] = list(views) if views is not None else []
+        self._views_by_id: dict[int, np.ndarray] = (
+            dict(views_by_id)
+            if views_by_id is not None
+            else {i: v for i, v in enumerate(self._views)}
+        )
+        self.dim = dim or next(
+            (int(m.shape[1]) for m in self._views_by_id.values() if m.ndim == 2 and m.shape[0]),
+            0,
+        )
+
+    @property
+    def is_native(self) -> bool:
+        """Return True when backed by the native C++20 SIMD `epzero.MultiVectorIndex`."""
+        return self._native is not None
+
+    def __len__(self) -> int:
+        return len(self._views_by_id)
+
+    def has_doc(self, doc_id: int) -> bool:
+        return int(doc_id) in self._views_by_id
+
+    @classmethod
+    def create(
+        cls,
+        dim: int,
+        *,
+        metric: str = "ip",
+        backend: Any | None = None,
+    ) -> EpzeroMultiVectorIndex:
+        """Create an empty incremental multi-vector index keyed by integer document IDs."""
+        mod = _load_backend(backend)
+        native = None
+        if mod is not None and dim > 0 and hasattr(mod, "MultiVectorIndex"):
+            try:
+                mv = mod.MultiVectorIndex(int(dim), metric=metric)
+                if hasattr(mv, "add") and hasattr(mv, "score"):
+                    native = mv
+            except Exception:
+                native = None
+        return cls(native, [], dim=int(dim), views_by_id={})
 
     @classmethod
     def build(
@@ -201,30 +248,53 @@ class EpzeroMultiVectorIndex:
         *,
         backend: Any | None = None,
     ) -> EpzeroMultiVectorIndex:
-        mod = _load_backend(backend)
-        native = None
-        if mod is not None and hasattr(mod, "MultiVectorIndex"):
+        dim = next((int(m.shape[1]) for m in views_per_doc if m.ndim == 2 and m.shape[0]), 0)
+        idx = cls.create(dim, metric="ip", backend=backend)
+        idx._views = [np.ascontiguousarray(v, dtype=np.float32) for v in views_per_doc]
+        for doc_id, arr in enumerate(idx._views):
+            if arr.ndim == 2 and arr.shape[0] > 0:
+                idx.add(doc_id, arr)
+        return idx
+
+    def add(self, doc_id: int, views: np.ndarray) -> bool:
+        """Insert or update multi-view token embeddings `(n_views, dim)` for `doc_id`."""
+        arr = np.ascontiguousarray(views, dtype=np.float32)
+        if arr.ndim != 2 or arr.shape[0] == 0:
+            return False
+        if self.dim == 0:
+            self.dim = int(arr.shape[1])
+        elif arr.shape[1] != self.dim:
+            return False
+        did = int(doc_id)
+        if self._native is not None:
             try:
-                dim = next(m.shape[1] for m in views_per_doc if m.ndim == 2 and m.shape[0])
-                mv = mod.MultiVectorIndex(dim, metric="ip")
-                if hasattr(mv, "add"):
-                    for doc_id, mat in enumerate(views_per_doc):
-                        arr = np.ascontiguousarray(mat, dtype=np.float32)
-                        if arr.ndim == 2 and arr.shape[0] > 0:
-                            mv.add(doc_id, arr)
-                    native = mv
+                if did in self._views_by_id and hasattr(self._native, "remove"):
+                    self._native.remove(did)
+                self._native.add(did, arr)
             except Exception:
-                native = None
-        return cls(native, [np.ascontiguousarray(v, dtype=np.float32) for v in views_per_doc])
+                self._native = None
+        self._views_by_id[did] = arr
+        return True
+
+    def score_docs(self, doc_ids: list[int] | np.ndarray, query_vec: np.ndarray) -> np.ndarray:
+        """Compute per-document MaxSim score for the specified integer `doc_ids`."""
+        q = np.ascontiguousarray(np.asarray(query_vec, dtype=np.float32).reshape(-1))
+        q2d = q.reshape(1, -1)
+        ids = [int(d) for d in doc_ids]
+        out = np.full(len(ids), -1.0, dtype=np.float32)
+        for pos, did in enumerate(ids):
+            mat = self._views_by_id.get(did)
+            if mat is None or mat.ndim != 2 or mat.shape[0] == 0 or mat.shape[1] != q.shape[0]:
+                continue
+            if self._native is not None:
+                out[pos] = np.float32(self._native.score(did, q2d))
+            else:
+                out[pos] = np.float32((mat @ q).max())
+        return out
 
     def maxsim_scores(self, query_vec: np.ndarray) -> np.ndarray:
         """Compute per-document MaxSim cosine score `max_v (doc_view_v @ query_vec)`."""
-        q = np.asarray(query_vec, dtype=np.float32).reshape(-1)
-        out = np.full(len(self._views), -1.0, dtype=np.float32)
-        for i, mat in enumerate(self._views):
-            if mat.ndim == 2 and mat.shape[0] > 0 and mat.shape[1] == q.shape[0]:
-                if self._native is not None:
-                    out[i] = self._native.score(i, q.reshape(1, -1))
-                else:
-                    out[i] = float((mat @ q).max())
-        return out
+        n = len(self._views)
+        if n == 0 and self._views_by_id:
+            n = max(self._views_by_id) + 1
+        return self.score_docs(list(range(n)), query_vec)

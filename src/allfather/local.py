@@ -50,9 +50,11 @@ from allfather.rank.features import issue_fields
 from allfather.rank.mentions import Mentions, module_name
 from allfather.search.bm25 import BM25Index, BM25Params, TermVec, Vocab, tf_matrix, top_k
 from allfather.search.epzero_index import (
+    EpzeroMultiVectorIndex,
     EpzeroVectorIndex,
     default_ann_mode,
     default_ann_threshold,
+    epzero_available,
 )
 from allfather.search.static import LocalStaticModel
 from allfather.search.tokenize import code_counts
@@ -232,6 +234,7 @@ class _SnapshotView:
     raw_imports_by_file: dict[str, tuple[str, ...]] = field(default_factory=dict)
     refs_by_file: dict[str, tuple[tuple[str, int, str], ...]] = field(default_factory=dict)
     ann_index: EpzeroVectorIndex | None = None
+    multi_vector_index: EpzeroMultiVectorIndex | None = None
     trigram_units: TrigramIndex | None = None
     trigram_all: TrigramIndex | None = None
 
@@ -1798,6 +1801,19 @@ class LocalEngine:
             "tier2_ast_grammars": installed_tier2_grammars(),
             "semantic_ready": self._static is not None,
             "ann_backend": "epzero" if view.ann_index is not None else "exact",
+            "multi_view_backend": (
+                "off"
+                if not self.multi_view
+                else (
+                    "epzero"
+                    if (view.multi_vector_index is not None and view.multi_vector_index.is_native)
+                    or (
+                        self.ann != "exact"
+                        and (self._ann_backend is not None or epzero_available())
+                    )
+                    else "numpy"
+                )
+            ),
             "ranker_ready": self._ranker is not None,
             "confidence_ready": self._confidence is not None,
             "reranker_ready": self.rerank_adapter is not None,
@@ -1905,15 +1921,48 @@ class LocalEngine:
                         for row_i, u_idx in enumerate(mv_missing):
                             self._sig_vectors[view.units[u_idx].key] = mv_vecs[row_i]
                 with self._state_lock:
-                    sig_snapshot = {i: self._sig_vectors.get(view.units[i].key) for i in mv_cands}
-                for i, sv in sig_snapshot.items():
-                    if sv is not None:
-                        s_q = float(sv @ qvecs[0])
-                        if s_q > float(sem[i]):
-                            sem[i] = np.float32(0.70 * float(sem[i]) + 0.30 * s_q)
-                        s_t = float(sv @ qvecs[1])
-                        if s_t > float(title_sem[i]):
-                            title_sem[i] = np.float32(0.70 * float(title_sem[i]) + 0.30 * s_t)
+                    sig_snapshot = {
+                        i: sv
+                        for i in sorted(mv_cands)
+                        if (sv := self._sig_vectors.get(view.units[i].key)) is not None
+                    }
+                if sig_snapshot:
+                    use_native_mv = self.ann != "exact" and (
+                        self._ann_backend is not None or epzero_available()
+                    )
+                    if use_native_mv:
+                        mv_rows = list(sig_snapshot.keys())
+                        with self._state_lock:
+                            mv_index = view.multi_vector_index
+                            if mv_index is None:
+                                mv_index = EpzeroMultiVectorIndex.create(
+                                    int(view.embeddings.shape[1]),
+                                    metric="ip",
+                                    backend=self._ann_backend,
+                                )
+                                view.multi_vector_index = mv_index
+                            for i in mv_rows:
+                                if not mv_index.has_doc(i):
+                                    mv_index.add(
+                                        i, np.vstack([view.embeddings[i], sig_snapshot[i]])
+                                    )
+                            mv_q = mv_index.score_docs(mv_rows, qvecs[0])
+                            mv_t = mv_index.score_docs(mv_rows, qvecs[1])
+                        for pos, i in enumerate(mv_rows):
+                            mq = float(mv_q[pos])
+                            if mq > float(sem[i]) + 1e-6:
+                                sem[i] = np.float32(0.70 * float(sem[i]) + 0.30 * mq)
+                            mt = float(mv_t[pos])
+                            if mt > float(title_sem[i]) + 1e-6:
+                                title_sem[i] = np.float32(0.70 * float(title_sem[i]) + 0.30 * mt)
+                    else:
+                        for i, sv in sig_snapshot.items():
+                            s_q = float(sv @ qvecs[0])
+                            if s_q > float(sem[i]) + 1e-6:
+                                sem[i] = np.float32(0.70 * float(sem[i]) + 0.30 * s_q)
+                            s_t = float(sv @ qvecs[1])
+                            if s_t > float(title_sem[i]) + 1e-6:
+                                title_sem[i] = np.float32(0.70 * float(title_sem[i]) + 0.30 * s_t)
 
         onnx_enc = self._get_onnx_encoder()
         if onnx_enc is not None and view.units:

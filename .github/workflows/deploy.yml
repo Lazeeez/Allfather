@@ -1,0 +1,67 @@
+name: Deploy Cloudflare Workers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "proxy/**"
+      - "deploy/cloudflare/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-cloudflare
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check Cloudflare deploy secret
+        id: check_secret
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN is not configured; skipping Cloudflare Workers deployment."
+            echo "has_token=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_token=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check_secret.outputs.has_token == 'true'
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        if: steps.check_secret.outputs.has_token == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install web dependencies
+        if: steps.check_secret.outputs.has_token == 'true'
+        working-directory: web
+        run: npm ci --ignore-scripts
+
+      - name: Build web bundle
+        if: steps.check_secret.outputs.has_token == 'true'
+        working-directory: web
+        env:
+          VITE_ARCHIVE_PROXY: /relay
+          VITE_API: /api
+          VITE_GITHUB_PROXY: /gh
+          VITE_RERANK_SERVER: /rerank
+        run: npm run build
+
+      - name: Deploy to Cloudflare Workers
+        if: steps.check_secret.outputs.has_token == 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workingDirectory: deploy/cloudflare

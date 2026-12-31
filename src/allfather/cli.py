@@ -623,6 +623,7 @@ def cmd_init(args: argparse.Namespace) -> None:
         watch=not args.no_watch,
         rerank=args.rerank,
         rules=args.rules,
+        hook=args.hook,
         dry_run=args.dry_run,
     )
     if args.json:
@@ -634,6 +635,35 @@ def cmd_init(args: argparse.Namespace) -> None:
         print(f"  [{f['status']}] {f['target']:<9} -> {f['path']}")
     if out["rules"]:
         print(f"  [{out['rules']['status']}] rules     -> {out['rules']['path']}")
+    if out.get("hook"):
+        print(f"  [{out['hook']['status']}] hook      -> {out['hook']['path']}")
+
+
+def cmd_hook(args: argparse.Namespace) -> None:
+    from allfather.hooks import run_preturn_hook
+
+    try:
+        stdin_text: str | None = None
+        if args.prompt is None and not sys.stdin.isatty():
+            stdin_text = sys.stdin.read()
+        res = run_preturn_hook(
+            prompt=args.prompt,
+            stdin_text=stdin_text,
+            path=args.path,
+            top_k=args.top_k,
+            max_chars=args.max_chars,
+            min_chars=args.min_chars,
+            output_format=args.format,
+            assets_dir=args.assets,
+            use_semantic=not args.no_semantic,
+            no_daemon=args.no_daemon,
+        )
+        output = res.get("output") or ""
+        if output:
+            print(output)
+    except Exception:
+        if getattr(args, "format", "claude") != "text":
+            print("{}")
 
 
 def cmd_serve(args: argparse.Namespace) -> None:
@@ -1496,9 +1526,48 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="add Allfather MCP guidance block to CLAUDE.md or AGENTS.md",
     )
+    ini.add_argument(
+        "--hook",
+        action="store_true",
+        help="install Claude Code UserPromptSubmit pre-turn context hook into .claude/settings.local.json",
+    )
     ini.add_argument("--dry-run", action="store_true", help="preview changes without writing files")
     ini.add_argument("--json", action="store_true")
     ini.set_defaults(func=cmd_init)
+
+    hk = sub.add_parser(
+        "hook",
+        help="run the Track A pre-turn context hook (Claude Code UserPromptSubmit or raw text)",
+    )
+    hk.add_argument(
+        "--path",
+        "--repo",
+        dest="path",
+        type=Path,
+        default=None,
+        help="local repository directory (defaults to JSON stdin `cwd` or `.`)",
+    )
+    hk.add_argument("--prompt", help="explicit user prompt text (otherwise reads stdin)")
+    hk.add_argument("--top-k", type=int, default=5, help="max candidate functions to inject")
+    hk.add_argument(
+        "--max-chars", type=int, default=2800, help="maximum character budget for injected context"
+    )
+    hk.add_argument(
+        "--min-chars",
+        type=int,
+        default=24,
+        help="minimum prompt length required to trigger localization",
+    )
+    hk.add_argument(
+        "--format",
+        choices=["claude", "text", "json"],
+        default="claude",
+        help="output format (`claude` emits UserPromptSubmit hookSpecificOutput JSON)",
+    )
+    hk.add_argument("--no-daemon", action="store_true", help="bypass any running localhost daemon")
+    hk.add_argument("--no-semantic", action="store_true", help="skip static embeddings")
+    hk.add_argument("--assets", type=Path, help="directory containing ranker.json/static-model.bin")
+    hk.set_defaults(func=cmd_hook)
 
     srv = sub.add_parser(
         "serve", help="run a persistent localhost HTTP daemon over one or more warm repositories"
