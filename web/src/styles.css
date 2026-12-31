@@ -543,7 +543,7 @@ table.heat th, table.heat td { padding: 9px 10px; }
 .reason { font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1px 9px; }
 .why .term { font: 11.5px var(--mono); background: var(--bg-2); border: 1px solid var(--line); color: var(--ink-2); border-radius: 5px; padding: 0 5px; }
 .hit-actions { margin-left: auto; display: inline-flex; gap: 14px; align-items: center; }
-.hit-actions .link-btn { font-size: 12.5px; padding: 0; }
+.hit-actions .link-btn { font-size: 12.5px; padding: 0; min-height: 32px; }
 .vote { display: inline-flex; align-items: center; gap: 4px; padding-left: 12px; border-left: 1px solid var(--line); }
 .vote-q { font-size: 12px; color: var(--muted); margin-right: 2px; }
 .vote-btn { border: 1px solid transparent; background: none; border-radius: 6px; padding: 1px 5px; font-size: 13px; line-height: 1.4; cursor: pointer; filter: grayscale(1); opacity: .65; }
@@ -895,8 +895,11 @@ details > summary { cursor: pointer; color: var(--accent); font-size: 13.5px; fo
 .investigation select { color: var(--ink); background: var(--card); max-width: 100%; padding: .35rem; }
 .investigation-remember { display: block; margin: 1rem 0; }
 
+/* Keep focused controls clear of the sticky nav. Search reranks as results
+   arrive, so implicit scrolling there must settle before the next input. */
+html:has(main.page-search) { scroll-padding-top: 68px; }
 @media (prefers-reduced-motion: no-preference) {
-  html { scroll-behavior: smooth; }
+  html:not(:has(main.page-search)) { scroll-behavior: smooth; }
   .hero-text { animation: settle .55s cubic-bezier(.2, .7, .2, 1) both; }
   .hero .preview { animation: settle .7s cubic-bezier(.2, .7, .2, 1) .04s both; }
   .page-hero { animation: settle .45s cubic-bezier(.2, .7, .2, 1) both; }

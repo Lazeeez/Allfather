@@ -28,6 +28,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -2650,31 +2651,47 @@ class LocalEngine:
         include_tests = parsed.tests in ("yes", "only")
         view, index_ms = self.sync(include_tests=include_tests, scope=scope)
 
-        all_units: list[LocalUnit] = list(view.units)
-        if include_modules:
-            all_units.extend(view.module_units)
+        all_units = view.units
+        if include_modules and view.module_units:
+            all_units = view.units + view.module_units
 
-        callers_by_name: dict[str, set[str]] = defaultdict(set)
-        callees_by_name: dict[str, set[str]] = defaultdict(set)
-        if parsed.calledby or parsed.calls:
+        callers_by_name: dict[str, set[str]] = {name: set() for name in parsed.calls}
+        callees_by_name: dict[str, set[str]] = {name: set() for name in parsed.calledby}
+        if callers_by_name or callees_by_name:
+            # The snapshot already has both graph directions. Visit only the
+            # requested symbols' edges, including every definition of a name.
             for idx, u in enumerate(view.units):
                 short = u.qualname.rsplit(".", 1)[-1].lower()
-                for c_idx in view.graph.getrow(idx).indices:
-                    callee_u = view.units[int(c_idx)]
-                    callees_by_name[short].add(callee_u.id)
-                    callers_by_name[callee_u.qualname.rsplit(".", 1)[-1].lower()].add(u.id)
+                if short in callers_by_name:
+                    g = view.graph_csc
+                    rows = g.indices[g.indptr[idx] : g.indptr[idx + 1]]
+                    callers_by_name[short].update(view.units[i].id for i in rows)
+                if short in callees_by_name:
+                    graph = view.graph
+                    cols = graph.indices[graph.indptr[idx] : graph.indptr[idx + 1]]
+                    callees_by_name[short].update(view.units[i].id for i in cols)
+
+        # A test-only checkout can fall back to the full snapshot. Keep the
+        # explicit filter, but classify nearby functions in the same file once.
+        is_test = lru_cache(maxsize=256)(universal.is_universal_test_path)
 
         def _matches_filters(u: LocalUnit) -> bool:
-            if parsed.tests == "only" and not universal.is_universal_test_path(u.path):
+            if parsed.kinds and u.kind not in parsed.kinds:
                 return False
-            if parsed.tests == "no" and universal.is_universal_test_path(u.path):
+            for name, callers in callers_by_name.items():
+                if u.id not in callers and not any(c.lower() == name for c in u.calls):
+                    return False
+            for callees in callees_by_name.values():
+                if u.id not in callees:
+                    return False
+            if parsed.tests == "only" and not is_test(u.path):
+                return False
+            if parsed.tests == "no" and is_test(u.path):
                 return False
             if parsed.langs:
                 lang = universal.detect_language(u.path, allow_tier3=True) or ""
                 if lang not in parsed.langs:
                     return False
-            if parsed.kinds and u.kind not in parsed.kinds:
-                return False
             p_low = u.path.lower()
             for inc in parsed.paths:
                 if inc not in p_low:
@@ -2693,13 +2710,6 @@ class LocalEngine:
                     fnmatch.fnmatch(q_low, spat) or fnmatch.fnmatch(short, spat) or spat in q_low
                 ):
                     return False
-            for cname in parsed.calls:
-                low_calls = {c.lower() for c in u.calls}
-                if cname not in low_calls and u.id not in callers_by_name.get(cname, set()):
-                    return False
-            for caller_name in parsed.calledby:
-                if u.id not in callees_by_name.get(caller_name, set()):
-                    return False
             for imp in parsed.imports:
                 raw_imps = view.raw_imports_by_file.get(u.path, ())
                 res_imps = view.imports_by_file.get(u.path, ())
@@ -2709,6 +2719,7 @@ class LocalEngine:
 
         pattern: re.Pattern[str] | None = None
         trigram_prefiltered = False
+        candidates: Iterator[LocalUnit] = iter(all_units)
         if parsed.regex_pattern:
             flags = 0 if parsed.case_sensitive else re.IGNORECASE
             try:
@@ -2737,15 +2748,8 @@ class LocalEngine:
                 cand_ids = t_idx.candidates_for_regex(parsed.regex_pattern)
                 if cand_ids is not None:
                     trigram_prefiltered = True
-                    filtered = [
-                        all_units[i] for i in sorted(cand_ids) if _matches_filters(all_units[i])
-                    ]
-                else:
-                    filtered = [u for u in all_units if _matches_filters(u)]
-            else:
-                filtered = [u for u in all_units if _matches_filters(u)]
-        else:
-            filtered = [u for u in all_units if _matches_filters(u)]
+                    candidates = (all_units[i] for i in sorted(cand_ids))
+        filtered = filter(_matches_filters, candidates)
 
         lex_scores: np.ndarray | None = None
         sem_scores: np.ndarray | None = None
@@ -2759,42 +2763,50 @@ class LocalEngine:
                 sem_scores = (view.embeddings @ qv).astype(np.float32)
 
         free_tokens = list(code_counts(free).keys()) if free else []
-        scored: list[tuple[float, LocalUnit, list[dict[str, Any]]]] = []
         lex_max = float(lex_scores.max()) if lex_scores is not None and len(lex_scores) else 0.0
+        total_matched = 0
 
-        for u in filtered:
-            line_hits: list[dict[str, Any]] = []
-            if pattern is not None:
-                for offset, ln in enumerate(u.text.splitlines()):
-                    if pattern.search(ln):
-                        line_hits.append({"line": u.start_line + offset, "text": ln.strip()[:180]})
-                        if len(line_hits) >= 4:
-                            break
-                if not line_hits:
+        def scored() -> Iterator[tuple[float, LocalUnit, list[dict[str, Any]]]]:
+            nonlocal total_matched
+            for u in filtered:
+                line_hits: list[dict[str, Any]] = []
+                if pattern is not None:
+                    for offset, ln in enumerate(u.text.splitlines()):
+                        if pattern.search(ln):
+                            line_hits.append(
+                                {"line": u.start_line + offset, "text": ln.strip()[:180]}
+                            )
+                            if len(line_hits) >= 4:
+                                break
+                    if not line_hits:
+                        continue
+
+                score = 0.0
+                row = view.id_to_row.get(u.id)
+                if row is not None:
+                    if lex_scores is not None and lex_max > 0:
+                        score += 2.0 * (float(lex_scores[row]) / lex_max)
+                    if sem_scores is not None:
+                        score += max(0.0, float(sem_scores[row]))
+                elif free_tokens:
+                    u_counts = code_counts(f"{u.path}\n{u.text}")
+                    overlap = sum(1 for t in free_tokens if u_counts.get(t, 0) > 0)
+                    if overlap == 0 and pattern is None:
+                        continue
+                    score += overlap / max(1, len(free_tokens))
+
+                if pattern is not None:
+                    score += 1.5 + 0.1 * len(line_hits)
+                if free and score <= 0 and pattern is None:
                     continue
+                total_matched += 1
+                yield score, u, line_hits
 
-            score = 0.0
-            row = view.id_to_row.get(u.id)
-            if row is not None:
-                if lex_scores is not None and lex_max > 0:
-                    score += 2.0 * (float(lex_scores[row]) / lex_max)
-                if sem_scores is not None:
-                    score += max(0.0, float(sem_scores[row]))
-            elif free_tokens:
-                u_counts = code_counts(f"{u.path}\n{u.text}")
-                overlap = sum(1 for t in free_tokens if u_counts.get(t, 0) > 0)
-                if overlap == 0 and pattern is None:
-                    continue
-                score += overlap / max(1, len(free_tokens))
-
-            if pattern is not None:
-                score += 1.5 + 0.1 * len(line_hits)
-            if free and score <= 0 and pattern is None:
-                continue
-            scored.append((score, u, line_hits))
-
-        scored.sort(key=lambda item: (-item[0], item[1].path, item[1].start_line))
-        top_items = scored[: max(1, top_k_results)]
+        top_items = heapq.nsmallest(
+            max(1, top_k_results),
+            scored(),
+            key=lambda item: (-item[0], item[1].path, item[1].start_line),
+        )
         results = [
             {
                 "id": u.id,
@@ -2813,7 +2825,7 @@ class LocalEngine:
         return {
             "query": query,
             "filters": parsed.to_dict(),
-            "total_matched": len(scored),
+            "total_matched": total_matched,
             "trigram_prefiltered": trigram_prefiltered,
             "index_ms": round(index_ms, 1),
             "query_ms": round((time.perf_counter() - t0) * 1000.0, 2),

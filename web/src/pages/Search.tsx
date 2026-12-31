@@ -438,7 +438,7 @@ export function Search({ active, request }: { active: boolean; request: URLSearc
     if (panel && panel.getBoundingClientRect().top > innerHeight - 400) panel.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
   }, [loaderShown, active]);
   const toResult = (path: string) =>
-    document.querySelector(`.hits li[data-copy^="${CSS.escape(path)}:"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    document.querySelector(`.hits li[data-copy^="${CSS.escape(path)}:"]`)?.scrollIntoView({ behavior: reducedMotion() ? "instant" : "smooth", block: "center" });
 
   const loadingInput = useRef<string | null>(null);
   const loadedTests = useRef(false);

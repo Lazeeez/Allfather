@@ -41,7 +41,14 @@ test("investigation remains usable on a narrow viewport", async ({ page }) => {
   await page.locator(".toolbar .switch", { hasText: "Language-model" }).click();
   await page.locator("#demo-query").fill("load_config fails");
   await expect(page.locator("ol.hits .qual").first()).toHaveText("load_config");
-  await page.getByRole("button", { name: "Add to investigation" }).first().click();
+  const add = page.getByRole("button", { name: "Add to investigation" }).first();
+  await add.evaluate(button => button.scrollIntoView({ block: "start" }));
+  await expect.poll(() => add.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return rect.top >= document.querySelector(".nav")!.getBoundingClientRect().bottom
+      && rect.bottom <= window.innerHeight && rect.height >= 32;
+  })).toBe(true);
+  await add.click();
   await expect(page.getByLabel("Check to perform")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: test.info().outputPath("investigation.png"), fullPage: true });

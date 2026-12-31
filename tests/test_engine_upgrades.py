@@ -6,10 +6,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import scipy.sparse as sp
 
 from allfather.diagnosis.probes import execute_probe_local
 from allfather.index.chunker import chunk_file
-from allfather.local import LocalEngine, parse_search_query
+from allfather.local import LocalEngine, LocalUnit, parse_search_query
 from allfather.mcp import MCPServer
 from allfather.parsing import symbols as multi
 from allfather.rank.confidence import confidence_features
@@ -208,6 +209,40 @@ def test_reference_limit_defers_snippet_reads(tmp_path: Path, monkeypatch):
     assert [r["kind"] for r in result["references"]] == ["definition", "call"]
     assert result["references"][1]["enclosing"] == "z.py::run"
     assert reads == ["z.py"]
+
+
+def test_structured_search_keeps_call_directions_and_stable_ties():
+    # Two definitions of run, two graph callers, and one unresolved textual call.
+    units = [
+        LocalUnit(str(i), path, name, "function", 1, 2, "pass", calls, b"")
+        for i, (path, name, calls) in enumerate(
+            [
+                ("z.py", "A.run", ()),
+                ("z.py", "B.run", ()),
+                ("a.py", "start", ()),
+                ("a.py", "next", ()),
+                ("b.py", "external", ("RUN",)),
+            ]
+        )
+    ]
+    graph = sp.csr_matrix(([1, 1], ([2, 3], [0, 1])), shape=(5, 5))
+    view = SimpleNamespace(
+        units=units,
+        module_units=[],
+        graph=graph,
+        graph_csc=graph.tocsc(),
+        id_to_row={u.id: i for i, u in enumerate(units)},
+    )
+    engine = SimpleNamespace(sync=lambda **kw: (view, 0.0))
+    limited = LocalEngine.search_code(engine, "calls:run", top_k_results=1)
+    assert limited["total_matched"] == 3
+    assert [hit["id"] for hit in limited["hits"]] == ["2"]
+    full = LocalEngine.search_code(engine, "calls:run")
+    assert [hit["id"] for hit in full["hits"]] == ["2", "3", "4"]
+    assert limited["hits"] == full["hits"][:1]
+    reverse = LocalEngine.search_code(engine, "calledby:next")
+    assert [hit["id"] for hit in reverse["hits"]] == ["1"]
+    assert not LocalEngine.search_code(engine, "calledby:absent")["hits"]
 
 
 def test_dual_mode_search_references_cochange_and_diff_impact(tmp_path: Path):
