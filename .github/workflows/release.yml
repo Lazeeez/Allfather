@@ -36,9 +36,13 @@ jobs:
           uv run --isolated --with dist/allfather-*.whl allfather doctor --json
           uv run --isolated --with dist/allfather-*.whl allfather --help
 
+      - name: Package VS Code extension artifact
+        run: |
+          (cd extensions/vscode && zip -r ../../dist/allfather-vscode-extension.zip package.json extension.js README.md)
+
       - name: Generate SHA256 checksums for Homebrew & Release
         run: |
-          (cd dist && sha256sum allfather-*.tar.gz allfather-*.whl) > SHA256SUMS.txt
+          (cd dist && sha256sum allfather-*.tar.gz allfather-*.whl allfather-vscode-extension.zip) > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - uses: actions/upload-artifact@v4
@@ -47,6 +51,7 @@ jobs:
           path: |
             dist/*.whl
             dist/*.tar.gz
+            dist/*.zip
 
       - uses: actions/upload-artifact@v4
         with:
