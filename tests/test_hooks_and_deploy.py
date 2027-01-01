@@ -308,8 +308,35 @@ def test_bench_preturn_hook_script_on_jsonl(tmp_path: Path, monkeypatch, capsys)
     assert rep["triggered"] == 1
     assert rep["trigger_rate"] == pytest.approx(0.5)
     assert rep["median_latency_ms"] >= 0.0
+    assert rep["p99_latency_ms"] >= rep["p95_latency_ms"] >= rep["median_latency_ms"]
+    assert rep["sources"] == {"local": 1, "skipped": 1}
+    assert rep["injected_file_hits"] == 1
+    assert rep["file_hits_per_1k_tokens"] > 0
     assert rep["mean_injected_tokens"] > 0
     assert rep["hit@5"] == 1.0
+
+
+def test_hook_total_budget_includes_daemon_and_fallback(tmp_path, monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    calls = []
+
+    def slow_daemon(*args, timeout):
+        calls.append(timeout)
+        release.wait(2)
+
+    monkeypatch.setattr("allfather.hooks.try_daemon_call", slow_daemon)
+    prompt = "Fix strip_auth_header dropping Authorization header on redirect"
+    start = time.monotonic()
+    try:
+        result = run_preturn_hook(prompt=prompt, path=tmp_path, deadline_ms=60)
+        assert time.monotonic() - start < 1
+        assert result["source"] == "timeout" and result["output"] == "{}"
+        assert len(calls) == 1 and 0 < calls[0] <= 0.06
+    finally:
+        release.set()
 
 
 def test_cloudflare_deploy_workflow_structure() -> None:

@@ -653,6 +653,7 @@ def cmd_hook(args: argparse.Namespace) -> None:
             top_k=args.top_k,
             max_chars=args.max_chars,
             min_chars=args.min_chars,
+            deadline_ms=args.deadline_ms,
             output_format=args.format,
             assets_dir=args.assets,
             use_semantic=not args.no_semantic,
@@ -1563,6 +1564,9 @@ def main(argv: list[str] | None = None) -> None:
         choices=["claude", "text", "json"],
         default="claude",
         help="output format (`claude` emits UserPromptSubmit hookSpecificOutput JSON)",
+    )
+    hk.add_argument(
+        "--deadline-ms", type=int, default=1500, help="total lookup budget including fallback"
     )
     hk.add_argument("--no-daemon", action="store_true", help="bypass any running localhost daemon")
     hk.add_argument("--no-semantic", action="store_true", help="skip static embeddings")

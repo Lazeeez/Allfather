@@ -12,6 +12,19 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "web" / "src" / "assets"
 
 
+def test_batched_maxsim_snapshot_survives_updates() -> None:
+    rng = np.random.default_rng(71)
+    docs = rng.normal(size=(270, 2, 384)).astype(np.float32)
+    queries = rng.normal(size=(2, 384)).astype(np.float32)
+    index = EpzeroMultiVectorIndex.build(list(docs))
+    snapshot = index.snapshot_views(list(range(len(docs))))
+    index.add(10, np.zeros_like(docs[10]))
+    expected = np.stack([(doc @ queries.T).max(axis=0) for doc in docs])
+    actual = index.score_view_pairs(snapshot, queries)
+    np.testing.assert_allclose(actual, expected, atol=3e-5)
+    np.testing.assert_array_equal(actual.argmax(axis=0), expected.argmax(axis=0))
+
+
 def test_native_epzero_round_trip_and_updates(tmp_path: Path) -> None:
     pytest.importorskip("epzero")
     vectors = np.eye(32, dtype=np.float32)

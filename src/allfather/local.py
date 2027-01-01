@@ -1946,8 +1946,8 @@ class LocalEngine:
                                     mv_index.add(
                                         i, np.vstack([view.embeddings[i], sig_snapshot[i]])
                                     )
-                            mv_q = mv_index.score_docs(mv_rows, qvecs[0])
-                            mv_t = mv_index.score_docs(mv_rows, qvecs[1])
+                            pairs = mv_index.snapshot_views(mv_rows)
+                        mv_q, mv_t = mv_index.score_view_pairs(pairs, np.asarray(qvecs[:2])).T
                         for pos, i in enumerate(mv_rows):
                             mq = float(mv_q[pos])
                             if mq > float(sem[i]) + 1e-6:

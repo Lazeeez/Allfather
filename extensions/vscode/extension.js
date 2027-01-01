@@ -252,9 +252,20 @@ function activate(context) {
         }
         const editor = vscode.window.activeTextEditor;
         const selected = editor && !editor.selection.isEmpty ? editor.document.getText(editor.selection) : "";
-        const url = buildShareLink(repoSlug, selected);
+        let excerpt = "";
+        if (selected.trim()) {
+          const preview = selected.slice(0, 400);
+          const choice = await vscode.window.showInformationMessage(
+            "Copy repository link or include the selected code?",
+            { modal: true, detail: "Recipients can read any included text in the URL.\n\n" + preview },
+            "Repository only", "Include selection"
+          );
+          if (!choice) return;
+          if (choice === "Include selection") excerpt = preview;
+        }
+        const url = buildShareLink(repoSlug, excerpt);
         await vscode.env.clipboard.writeText(url);
-        vscode.window.showInformationMessage(`Copied shareable link: ${url}`);
+        vscode.window.showInformationMessage("Allfather link copied.");
       } catch (err) {
         output.appendLine(String(err));
         vscode.window.showErrorMessage(`Allfather copy link failed: ${err.message}`);

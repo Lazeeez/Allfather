@@ -239,8 +239,13 @@ def make_http_server(
             self._send_cors_headers()
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.end_headers()
+                self.wfile.write(raw)
+            except ConnectionError:
+                # A hook can exhaust its deadline before a slow lookup finishes.
+                # A second HTTP response cannot reach a disconnected client.
+                self.close_connection = True
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             self.send_response(204)

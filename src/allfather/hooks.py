@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -194,8 +195,84 @@ def _render_output(
     return json.dumps(hook_output)
 
 
+# Local indexing can block in native code. Bound both the caller's wait and the
+# number of unfinished lookups retained by a long-running client.
+_hook_slots = threading.BoundedSemaphore(2)
+
+
 def run_preturn_hook(
     *,
+    prompt: str | None = None,
+    stdin_text: str | None = None,
+    path: Path | None = None,
+    top_k: int = 5,
+    max_chars: int = 2800,
+    min_chars: int = 24,
+    output_format: str = "claude",
+    assets_dir: Path | None = None,
+    use_semantic: bool = True,
+    daemon_timeout: float = 1.0,
+    no_daemon: bool = False,
+    deadline_ms: float = 1500,
+    engine: LocalEngine | None = None,
+) -> dict[str, Any]:
+    """Return empty context when the total daemon plus fallback budget expires."""
+    start = time.perf_counter()
+    deadline = start + max(0.0, deadline_ms) / 1000
+    result: list[dict[str, Any]] = []
+    done = threading.Event()
+
+    def lookup() -> None:
+        try:
+            result.append(
+                _lookup_hook(
+                    prompt=prompt,
+                    stdin_text=stdin_text,
+                    path=path,
+                    top_k=top_k,
+                    max_chars=max_chars,
+                    min_chars=min_chars,
+                    output_format=output_format,
+                    assets_dir=assets_dir,
+                    use_semantic=use_semantic,
+                    daemon_timeout=daemon_timeout,
+                    no_daemon=no_daemon,
+                    engine=engine,
+                    deadline=deadline,
+                )
+            )
+        finally:
+            _hook_slots.release()
+            done.set()
+
+    if deadline > start and _hook_slots.acquire(blocking=False):
+        try:
+            threading.Thread(target=lookup, daemon=True, name="allfather-hook").start()
+        except RuntimeError:
+            _hook_slots.release()
+        else:
+            if (
+                done.wait(max(0.0, deadline - time.perf_counter()))
+                and result
+                and time.perf_counter() <= deadline
+            ):
+                return result[0]
+
+    payload: dict[str, Any] = {
+        "triggered": False,
+        "context": "",
+        "hook_output": {},
+        "result": None,
+        "latency_ms": round((time.perf_counter() - start) * 1000.0, 2),
+        "source": "timeout",
+    }
+    payload["output"] = _render_output(output_format, {}, "", payload)
+    return payload
+
+
+def _lookup_hook(
+    *,
+    deadline: float,
     prompt: str | None = None,
     stdin_text: str | None = None,
     path: Path | None = None,
@@ -254,13 +331,15 @@ def run_preturn_hook(
                         "include_tests": False,
                         "include_text": False,
                     },
-                    timeout=daemon_timeout,
+                    timeout=min(daemon_timeout, max(0.001, deadline - time.perf_counter())),
                 )
                 if isinstance(remote, dict) and "hits" in remote:
                     result_dict = remote
                     source = "daemon"
 
             if result_dict is None:
+                if time.perf_counter() >= deadline:
+                    raise TimeoutError("pre-turn deadline exceeded")
                 if not repo_path.exists():
                     raise FileNotFoundError(f"Repository path does not exist: {repo_path}")
                 with LocalEngine(

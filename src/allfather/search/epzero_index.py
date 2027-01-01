@@ -276,6 +276,16 @@ class EpzeroMultiVectorIndex:
         self._views_by_id[did] = arr
         return True
 
+    def snapshot_views(self, doc_ids: list[int]) -> tuple[np.ndarray, ...]:
+        """Pin the current arrays under the caller's lock. Updates replace whole arrays."""
+        return tuple(self._views_by_id[int(i)] for i in doc_ids)
+
+    @staticmethod
+    def score_view_pairs(views: tuple[np.ndarray, ...], queries: np.ndarray) -> np.ndarray:
+        """Batch body/signature inner products for both query variants outside the state lock."""
+        rows = np.stack(views)
+        return np.einsum("nvd,qd->nvq", rows, queries, optimize=False).max(axis=1)
+
     def score_docs(self, doc_ids: list[int] | np.ndarray, query_vec: np.ndarray) -> np.ndarray:
         """Compute per-document MaxSim score for the specified integer `doc_ids`."""
         q = np.ascontiguousarray(np.asarray(query_vec, dtype=np.float32).reshape(-1))
